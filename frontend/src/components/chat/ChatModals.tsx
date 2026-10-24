@@ -2,12 +2,12 @@
 // Academix AI — Chat modals: create group, add members, create poll
 // ============================================================
 import { useEffect, useState } from 'react'
-import { Megaphone, MessagesSquare, Plus, Trash2, X } from 'lucide-react'
+import { Loader2, Megaphone, MessagesSquare, Plus, Search, Trash2, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 import api from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import MemberPicker from './MemberPicker'
-import { errorDetail } from '@/lib/chat'
+import { errorDetail, initials } from '@/lib/chat'
 import type { ChatGroupDetail, PostPolicy } from '@/lib/chat'
 import type { Course } from '@/lib/types'
 
@@ -29,6 +29,77 @@ export function PolicyPicker({ value, onChange }: { value: PostPolicy; onChange:
           <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>Discussion group. Students can also message and share files.</div>
         </div>
       </label>
+    </div>
+  )
+}
+
+interface Contact { id: string; full_name: string; email?: string; role: string }
+
+/** WhatsApp-style "new chat": search teachers/admins and open a 1:1 conversation. */
+export function NewDirectChatModal({ onClose, onOpened }: { onClose: () => void; onOpened: (g: ChatGroupDetail) => void }) {
+  const [q, setQ] = useState('')
+  const [contacts, setContacts] = useState<Contact[]>([])
+  const [loading, setLoading] = useState(true)
+  const [opening, setOpening] = useState<string | null>(null)
+
+  useEffect(() => {
+    setLoading(true)
+    const t = setTimeout(() => {
+      api.get('/chat/direct/contacts', { params: { q } })
+        .then(r => setContacts(Array.isArray(r.data) ? r.data : []))
+        .catch(() => setContacts([]))
+        .finally(() => setLoading(false))
+    }, 200)
+    return () => clearTimeout(t)
+  }, [q])
+
+  const open = async (c: Contact) => {
+    setOpening(c.id)
+    try {
+      const { data } = await api.post('/chat/direct', { user_id: c.id })
+      onOpened(data)
+    } catch (err: any) {
+      if ((err?.response?.status ?? 500) < 500 && err?.response?.status !== 403) toast.error(errorDetail(err, 'Could not open chat'))
+    } finally {
+      setOpening(null)
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>New chat</h3>
+          <button className="btn btn-ghost btn-icon" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="modal-body" style={{ padding: 16 }}>
+          <div style={{ position: 'relative', marginBottom: 12 }}>
+            <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-3)' }} />
+            <input
+              className="input" autoFocus placeholder="Search teachers and admins" value={q}
+              onChange={e => setQ(e.target.value)} style={{ paddingLeft: 36, borderRadius: 20 }}
+            />
+          </div>
+          <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+            {loading && <div className="flex-center" style={{ padding: 20 }}><Loader2 size={22} className="spin" color="var(--color-primary)" /></div>}
+            {!loading && contacts.length === 0 && (
+              <div className="text-muted" style={{ padding: 20, textAlign: 'center', fontSize: 13 }}>No teachers or admins found.</div>
+            )}
+            {!loading && contacts.map(c => (
+              <div key={c.id} className="cx-group-item" onClick={() => !opening && open(c)} style={{ opacity: opening && opening !== c.id ? 0.5 : 1 }}>
+                <div className="cx-group-avatar" style={{ background: c.role === 'admin' ? '#C62828' : '#7B1FA2' }}>{initials(c.full_name)}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="cx-ellipsis" style={{ fontWeight: 500, fontSize: 14 }}>{c.full_name}</div>
+                  <div className="text-muted cx-ellipsis" style={{ fontSize: 12 }}>{c.email}</div>
+                </div>
+                {opening === c.id
+                  ? <Loader2 size={16} className="spin" />
+                  : <span className={`badge ${c.role === 'admin' ? 'badge-red' : 'badge-blue'}`} style={{ textTransform: 'capitalize' }}>{c.role}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

@@ -13,6 +13,8 @@ interface AuthContextType {
   isLoading: boolean
   signIn: (email: string, password: string) => Promise<void>
   signOut: () => Promise<void>
+  /** Re-read /auth/me (after editing your profile). */
+  refreshProfile: () => Promise<User | null>
 }
 
 const AuthContext = createContext<AuthContextType | null>(null)
@@ -95,7 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, signIn, signOut }}>
+    <AuthContext.Provider value={{ user, isLoading, signIn, signOut, refreshProfile: fetchProfile }}>
       {children}
     </AuthContext.Provider>
   )

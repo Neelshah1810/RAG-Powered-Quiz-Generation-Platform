@@ -29,6 +29,10 @@ class ChatGroupCreate(BaseModel):
         return value
 
 
+class ChatDirectOpen(BaseModel):
+    user_id: str
+
+
 class ChatGroupUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     description: Optional[str] = Field(default=None, max_length=500)

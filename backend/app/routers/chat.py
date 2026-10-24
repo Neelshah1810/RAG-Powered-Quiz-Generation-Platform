@@ -44,6 +44,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 
 from app.dependencies import CurrentUser, get_current_user
 from app.models.chat import (
+    ChatDirectOpen,
     ChatGroupCreate,
     ChatGroupUpdate,
     ChatMembersAdd,
@@ -87,6 +88,21 @@ async def search_directory(
 async def directory_courses(user: CurrentUser = Depends(get_current_user)):
     """Courses whose whole roster the caller may add at once."""
     return await run_in_threadpool(chat_service.list_scope_courses, user)
+
+
+@router.get("/direct/contacts")
+async def direct_contacts(q: str = Query("", max_length=100), user: CurrentUser = Depends(get_current_user)):
+    """Teachers/admins the caller can message one-to-one."""
+    return await run_in_threadpool(chat_service.search_direct_contacts, user, q)
+
+
+@router.post("/direct")
+async def open_direct(data: ChatDirectOpen, user: CurrentUser = Depends(get_current_user)):
+    """Get or create the 1:1 chat with another teacher/admin."""
+    detail, recipients, created = await run_in_threadpool(chat_service.open_direct, user, data.user_id)
+    if created:
+        await _notify_group_changed(detail["id"], recipients)
+    return detail
 
 
 # ─────────────────────────────────────────────────────────────────────────────

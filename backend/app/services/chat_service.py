@@ -46,6 +46,11 @@ logger = logging.getLogger(__name__)
 _IN_CHUNK = 100  # keep PostgREST `in.(...)` URLs well under proxy limits
 STAFF_ROLES = ("teacher", "admin")
 
+# A direct (1:1) chat is an ordinary chat_groups row whose description carries
+# "__dm__:<lower user id>:<higher user id>" — no schema change needed. The
+# marker makes get-or-create deterministic and is never shown to users.
+DM_PREFIX = "__dm__:"
+
 
 def _sb():
     return get_supabase_admin()
@@ -123,6 +128,30 @@ def _can_post(group: dict, membership: dict) -> bool:
 def member_ids(group_id: str) -> list[str]:
     rows = _sb().table("chat_members").select("user_id").eq("group_id", group_id).execute().data or []
     return [r["user_id"] for r in rows]
+
+
+def _dm_key(a: str, b: str) -> str:
+    lo, hi = sorted((a, b))
+    return f"{DM_PREFIX}{lo}:{hi}"
+
+
+def _dm_peer_id(group: dict, viewer_id: str) -> Optional[str]:
+    """The other participant's id if `group` is a direct chat, else None."""
+    desc = group.get("description") or ""
+    if not desc.startswith(DM_PREFIX):
+        return None
+    ids = desc[len(DM_PREFIX):].split(":")
+    others = [i for i in ids if i != viewer_id]
+    return others[0] if others else None
+
+
+def _is_direct(group: dict) -> bool:
+    return (group.get("description") or "").startswith(DM_PREFIX)
+
+
+def _assert_not_direct(group: dict, what: str) -> None:
+    if _is_direct(group):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"You can't {what} in a direct chat.")
 
 
 def _group_role_for(platform_role: str) -> str:
@@ -377,10 +406,13 @@ def _message_payload(message_id: str) -> dict:
 
 
 def _group_payload(group: dict, membership: Optional[dict], extra: Optional[dict] = None) -> dict:
+    direct = _is_direct(group)
     payload = {
         "id": group["id"],
         "name": group["name"],
-        "description": group.get("description"),
+        "is_direct": direct,
+        "peer": None,
+        "description": None if direct else group.get("description"),
         "course_id": group.get("course_id"),
         "post_policy": group.get("post_policy", "admins"),
         "color": group.get("color") or "#4285F4",
@@ -418,10 +450,13 @@ def list_groups(user: CurrentUser) -> list[dict]:
     last_rows = _select_in("chat_messages", "*", "id", last_ids)
     last_by_id = {m["id"]: m for m in serialize_messages(last_rows)} if last_rows else {}
 
+    peers = _profiles(p for p in (_dm_peer_id(g, user.id) for g in groups) if p)
+
     result = []
     for g in groups:
         s = by_group.get(g["id"], {})
         result.append(_group_payload(g, memberships.get(g["id"]), {
+            **_peer_extra(g, user.id, peers),
             "course_code": course_codes.get(g.get("course_id") or ""),
             "unread_count": s.get("unread_count") or 0,
             "member_count": s.get("member_count") or 0,
@@ -429,6 +464,18 @@ def list_groups(user: CurrentUser) -> list[dict]:
         }))
     result.sort(key=lambda g: g.get("last_message_at") or g.get("created_at") or "", reverse=True)
     return result
+
+
+def _peer_extra(group: dict, viewer_id: str, profiles: dict[str, dict]) -> dict:
+    """Per-viewer name/avatar for direct chats (the stored name is a placeholder)."""
+    peer_id = _dm_peer_id(group, viewer_id)
+    if not peer_id:
+        return {}
+    peer = profiles.get(peer_id)
+    return {
+        "name": _display_name(peer),
+        "peer": {"id": peer_id, "full_name": _display_name(peer), "email": (peer or {}).get("email"), "role": (peer or {}).get("role")},
+    }
 
 
 def get_group_detail(group_id: str, user: CurrentUser) -> dict:
@@ -451,7 +498,9 @@ def get_group_detail(group_id: str, user: CurrentUser) -> dict:
     if group.get("course_id"):
         rows = _sb().table("courses").select("id, name, code").eq("id", group["course_id"]).limit(1).execute().data or []
         course = rows[0] if rows else None
+    peer_id = _dm_peer_id(group, user.id)
     return _group_payload(group, membership, {
+        **_peer_extra(group, user.id, _profiles([peer_id]) if peer_id else {}),
         "members": member_list,
         "member_count": len(member_list),
         "course_code": (course or {}).get("code"),
@@ -507,6 +556,7 @@ def create_group(user: CurrentUser, data: ChatGroupCreate) -> tuple[dict, list[s
 
 def update_group(group_id: str, user: CurrentUser, data: ChatGroupUpdate) -> tuple[dict, Optional[dict]]:
     group, _ = assert_group_admin(group_id, user)
+    _assert_not_direct(group, "change settings")
     patch = data.model_dump(exclude_unset=True)
     if "name" in patch:
         patch["name"] = (patch["name"] or "").strip()
@@ -547,7 +597,8 @@ def delete_group(group_id: str, user: CurrentUser) -> list[str]:
 
 
 def add_members(group_id: str, user: CurrentUser, user_ids: list[str]) -> tuple[dict, list[str], Optional[dict]]:
-    assert_group_admin(group_id, user)
+    group, _ = assert_group_admin(group_id, user)
+    _assert_not_direct(group, "add people")
     current = set(member_ids(group_id))
     to_add = [u for u in _assert_addable(user, user_ids) if u not in current]
     if not to_add:
@@ -567,6 +618,7 @@ def add_members(group_id: str, user: CurrentUser, user_ids: list[str]) -> tuple[
 def remove_member(group_id: str, user: CurrentUser, target_id: str) -> tuple[Optional[dict], dict]:
     """Remove someone (group admin) or leave (staff only). Returns (detail or None if caller left, system msg)."""
     group, membership = assert_member(group_id, user)
+    _assert_not_direct(group, "remove people or leave")
     leaving = target_id == user.id
 
     if leaving:
@@ -594,6 +646,65 @@ def remove_member(group_id: str, user: CurrentUser, target_id: str) -> tuple[Opt
     text = f"{who} left the group" if leaving else f"{who} removed {_names([target_id])}"
     system = _insert_system_message(group_id, user.id, text)
     return (None if leaving else get_group_detail(group_id, user)), system
+
+
+def search_direct_contacts(user: CurrentUser, q: str = "") -> list[dict]:
+    """Teachers and admins other than the caller — who they may message directly."""
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only teachers and admins can start direct chats.")
+    rows = (
+        _sb().table("profiles").select("id, full_name, email, role")
+        .in_("role", list(STAFF_ROLES)).limit(2000).execute().data or []
+    )
+    needle = (q or "").strip().lower()
+    out = []
+    for p in rows:
+        if p["id"] == user.id:
+            continue
+        name = _display_name(p)
+        if needle and needle not in name.lower() and needle not in (p.get("email") or "").lower():
+            continue
+        out.append({"id": p["id"], "full_name": name, "email": p.get("email"), "role": p.get("role")})
+    out.sort(key=lambda r: (r["role"] != "admin", r["full_name"].lower()))
+    return out[:200]
+
+
+def open_direct(user: CurrentUser, peer_id: str) -> tuple[dict, list[str], bool]:
+    """Get or create the 1:1 chat between the caller and `peer_id` (both teacher/admin)."""
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only teachers and admins can start direct chats.")
+    try:
+        uuid.UUID(str(peer_id))
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid user id.")
+    if peer_id == user.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't chat with yourself.")
+    peer = _profiles([peer_id]).get(peer_id)
+    if not peer or peer.get("role") not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Teacher or admin not found.")
+
+    key = _dm_key(user.id, peer_id)
+    existing = _sb().table("chat_groups").select("id").eq("description", key).limit(1).execute().data or []
+    if existing:
+        # Re-add either side if they were somehow removed, so the chat always works.
+        gid = existing[0]["id"]
+        for uid in (user.id, peer_id):
+            if _get_membership(gid, uid) is None:
+                _sb().table("chat_members").insert({"group_id": gid, "user_id": uid, "role": "member", "added_by": user.id}).execute()
+        return get_group_detail(gid, user), [user.id, peer_id], False
+
+    group = _sb().table("chat_groups").insert({
+        "name": "Direct chat",
+        "description": key,
+        "created_by": user.id,
+        "post_policy": "everyone",
+        "color": generate_course_color(random.randrange(1000)),
+    }).execute().data[0]
+    _sb().table("chat_members").insert([
+        {"group_id": group["id"], "user_id": user.id, "role": "member", "added_by": user.id},
+        {"group_id": group["id"], "user_id": peer_id, "role": "member", "added_by": user.id},
+    ]).execute()
+    return get_group_detail(group["id"], user), [user.id, peer_id], True
 
 
 def mark_read(group_id: str, user: CurrentUser) -> None:

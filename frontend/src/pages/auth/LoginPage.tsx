@@ -5,7 +5,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { GraduationCap, Eye, EyeOff } from 'lucide-react'
+import { Eye, EyeOff } from 'lucide-react'
+import BrandLogo from '@/components/common/BrandLogo'
 import toast from 'react-hot-toast'
 
 export default function LoginPage() {
@@ -48,18 +49,19 @@ export default function LoginPage() {
         {/* Logo */}
         <div style={{
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           gap: 12,
           marginBottom: 8,
         }}>
-          <GraduationCap size={36} color="#4285F4" />
+          <BrandLogo size={110} />
           <h1 style={{ fontSize: 28, fontWeight: 700, color: '#4285F4' }}>
             Academix AI
           </h1>
         </div>
         <p className="text-muted" style={{ marginBottom: 32 }}>
-          RAG-Powered Quiz Generation Platform
+          SESTECH · School of Emerging Science and Technology
         </p>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
