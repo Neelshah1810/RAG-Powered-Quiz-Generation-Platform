@@ -89,13 +89,13 @@ export default function TopBar() {
               <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)' }}>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>{user?.full_name || user?.email?.split('@')[0] || 'User'}</div>
                 <div className="text-muted text-small">{user?.email}</div>
-                <span className="badge badge-blue" style={{ marginTop: 4 }}>
+                <span className="badge badge-blue" style={{ marginTop: 4, textTransform: 'capitalize' }}>
                   {user?.role}
                 </span>
               </div>
               <button
                 className="nav-item"
-                onClick={() => { setShowMenu(false) }}
+                onClick={() => { setShowMenu(false); navigate('/profile') }}
                 style={{ width: '100%', margin: 0, borderRadius: 0 }}
               >
                 <User size={18} />
@@ -103,7 +103,7 @@ export default function TopBar() {
               </button>
               <button
                 className="nav-item"
-                onClick={() => { setShowMenu(false) }}
+                onClick={() => { setShowMenu(false); navigate('/settings') }}
                 style={{ width: '100%', margin: 0, borderRadius: 0 }}
               >
                 <Settings size={18} />

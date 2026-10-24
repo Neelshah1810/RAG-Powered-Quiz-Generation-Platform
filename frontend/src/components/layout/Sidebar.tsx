@@ -5,6 +5,7 @@
 import { NavLink } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useChat } from '@/contexts/ChatContext'
+import BrandLogo from '@/components/common/BrandLogo'
 import {
   LayoutDashboard, Sparkles, BookOpen, Calendar,
   Bell, Users, GraduationCap, FileText, MessagesSquare
@@ -52,8 +53,11 @@ export default function Sidebar() {
   return (
     <aside className="app-sidebar">
       <div className="sidebar-logo">
-        <GraduationCap size={28} color="#4285F4" />
-        <span className="sidebar-logo-text">Academix AI</span>
+        <BrandLogo size={40} />
+        <span className="sidebar-logo-text" style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15 }}>
+          <span style={{ color: '#C62828' }}>SESTECH</span>
+          <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--color-text-3)' }}>Academix AI</span>
+        </span>
       </div>
 
       <nav className="nav-items">

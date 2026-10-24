@@ -8,7 +8,7 @@ import { format, isToday, isYesterday } from 'date-fns'
 import toast from 'react-hot-toast'
 import {
   AlertCircle, ArrowLeft, BarChart3, Info, Loader2, Lock, LogOut, Megaphone,
-  MessagesSquare, Paperclip, Plus, Search, Send, Trash2, UserMinus, UserPlus, X,
+  MessageSquarePlus, Paperclip, Plus, Search, Send, Trash2, UserMinus, UserPlus, X,
 } from 'lucide-react'
 import api from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
@@ -16,7 +16,8 @@ import { useChat } from '@/contexts/ChatContext'
 import { errorDetail, formatBytes, initials, messagePreview } from '@/lib/chat'
 import type { ChatAttachment, ChatEvent, ChatGroup, ChatGroupDetail, ChatMessage, PostPolicy } from '@/lib/chat'
 import MessageItem from '@/components/chat/MessageItem'
-import { AddMembersModal, CreateGroupModal, PolicyPicker, PollModal } from '@/components/chat/ChatModals'
+import BrandLogo from '@/components/common/BrandLogo'
+import { AddMembersModal, CreateGroupModal, NewDirectChatModal, PolicyPicker, PollModal } from '@/components/chat/ChatModals'
 
 const PAGE = 50
 const MAX_FILE_MB = 50
@@ -49,6 +50,7 @@ export default function ChatPage() {
   const { groups, groupsLoading, connected, refreshGroups } = useChat()
   const [filter, setFilter] = useState('')
   const [showCreate, setShowCreate] = useState(false)
+  const [showDirect, setShowDirect] = useState(false)
   const isStaff = user?.role === 'teacher' || user?.role === 'admin'
 
   const visible = useMemo(() => {
@@ -79,14 +81,27 @@ export default function ChatPage() {
                 }} />
               </h2>
               {isStaff && (
-                <button className="btn btn-primary btn-sm" onClick={() => setShowCreate(true)}>
-                  <Plus size={16} /> New group
-                </button>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    className="btn btn-secondary btn-icon" onClick={() => setShowDirect(true)}
+                    title="New chat with a teacher or admin" aria-label="New chat"
+                    style={{ borderRadius: '50%', width: 36, height: 36, padding: 0, justifyContent: 'center' }}
+                  >
+                    <MessageSquarePlus size={18} />
+                  </button>
+                  <button
+                    className="btn btn-primary btn-icon" onClick={() => setShowCreate(true)}
+                    title="New group" aria-label="New group"
+                    style={{ borderRadius: '50%', width: 36, height: 36, padding: 0, justifyContent: 'center' }}
+                  >
+                    <Plus size={18} />
+                  </button>
+                </div>
               )}
             </div>
             <div style={{ position: 'relative' }}>
               <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-3)' }} />
-              <input className="input" placeholder="Search groups" value={filter} onChange={e => setFilter(e.target.value)} style={{ paddingLeft: 36, borderRadius: 20 }} />
+              <input className="input" placeholder={isStaff ? 'Search chats and groups' : 'Search groups'} value={filter} onChange={e => setFilter(e.target.value)} style={{ paddingLeft: 36, borderRadius: 20 }} />
             </div>
           </div>
 
@@ -95,8 +110,8 @@ export default function ChatPage() {
             {!groupsLoading && visible.length === 0 && (
               <div className="text-muted" style={{ padding: 24, fontSize: 13, textAlign: 'center' }}>
                 {groups.length === 0
-                  ? (isStaff ? 'No groups yet. Create one to start chatting with your class.' : "You haven't been added to any group yet.")
-                  : 'No groups match your search.'}
+                  ? (isStaff ? 'No chats yet. Start a new chat with a teacher/admin or create a group for your class.' : "You haven't been added to any group yet.")
+                  : 'Nothing matches your search.'}
               </div>
             )}
             {visible.map(g => <GroupListItem key={g.id} group={g} active={g.id === groupId} onClick={() => navigate(`/chat/${g.id}`)} />)}
@@ -108,8 +123,8 @@ export default function ChatPage() {
           <Thread key={active.id} group={active} onGroupGone={onGroupGone} />
         ) : (
           <div className="cx-thread"><div className="cx-empty">
-            <MessagesSquare size={56} color="var(--color-primary)" />
-            <h3>Academix Chat</h3>
+            <BrandLogo size={96} />
+            <h3>SESTECH Chat</h3>
             <p style={{ maxWidth: 360, fontSize: 14 }}>
               {isStaff
                 ? 'Send announcements, files and polls to your classes. Pick a group or create a new one.'
@@ -118,6 +133,13 @@ export default function ChatPage() {
           </div></div>
         )}
       </div>
+
+      {showDirect && (
+        <NewDirectChatModal
+          onClose={() => setShowDirect(false)}
+          onOpened={async g => { setShowDirect(false); await refreshGroups(); navigate(`/chat/${g.id}`) }}
+        />
+      )}
 
       {showCreate && (
         <CreateGroupModal
@@ -137,7 +159,7 @@ function GroupListItem({ group: g, active, onClick }: { group: ChatGroup; active
       <div style={{ flex: 1, minWidth: 0 }}>
         <div className="flex-between" style={{ gap: 8 }}>
           <span className="cx-ellipsis" style={{ fontWeight: unread ? 700 : 500, fontSize: 14 }}>
-            {g.post_policy === 'admins' && <Megaphone size={12} className="cx-inline-icon" color="var(--color-text-3)" />}
+            {!g.is_direct && g.post_policy === 'admins' && <Megaphone size={12} className="cx-inline-icon" color="var(--color-text-3)" />}
             {g.name}
           </span>
           <span style={{ fontSize: 11, color: unread ? 'var(--color-primary)' : 'var(--color-text-3)', flexShrink: 0 }}>
@@ -327,6 +349,8 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
             <div className="text-muted cx-ellipsis" style={{ fontSize: 12 }}>
               {typingNames.length
                 ? <span style={{ color: 'var(--color-secondary)' }}>{typingNames.join(', ')} typing…</span>
+                : group.is_direct
+                ? <span style={{ textTransform: 'capitalize' }}>{group.peer?.role}{group.peer?.email ? ` · ${group.peer.email}` : ''}</span>
                 : <>
                     {detail?.member_count ?? group.member_count ?? '–'} members
                     {group.course_code ? ` · ${group.course_code}` : ''}
@@ -334,7 +358,9 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
                   </>}
             </div>
           </div>
-          <button className={`btn btn-icon ${showInfo ? 'btn-secondary' : 'btn-ghost'}`} onClick={() => setShowInfo(s => !s)} title="Group info"><Info size={18} /></button>
+          {!group.is_direct && (
+            <button className={`btn btn-icon ${showInfo ? 'btn-secondary' : 'btn-ghost'}`} onClick={() => setShowInfo(s => !s)} title="Group info"><Info size={18} /></button>
+          )}
         </header>
 
         <div className="cx-messages" ref={scroller} onScroll={onScroll}>
@@ -343,6 +369,12 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
             <button className="btn btn-ghost btn-sm" style={{ alignSelf: 'center' }} onClick={loadOlder} disabled={loadingOlder}>
               {loadingOlder ? 'Loading…' : 'Load older messages'}
             </button>
+          )}
+          {!loading && messages.length === 0 && group.is_direct && (
+            <div className="cx-empty" style={{ flex: 1 }}>
+              <div className="cx-group-avatar" style={{ background: group.color, width: 64, height: 64, fontSize: 22 }}>{initials(group.name)}</div>
+              <p style={{ fontSize: 14 }}>This is the start of your conversation with <strong>{group.name}</strong>. Say hi 👋</p>
+            </div>
           )}
           {!loading && messages.map((m, i) => {
             const prev = messages[i - 1]
@@ -371,7 +403,7 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
         )}
       </section>
 
-      {showInfo && detail && (
+      {showInfo && detail && !group.is_direct && (
         <GroupInfo detail={detail} onClose={() => setShowInfo(false)} onChanged={setDetail} onGone={onGroupGone} />
       )}
 

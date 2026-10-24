@@ -50,6 +50,9 @@ export interface ChatGroup {
   course_code?: string | null
   course_name?: string | null
   post_policy: PostPolicy
+  /** 1:1 chat between two teachers/admins; `name` is already the other person's name */
+  is_direct?: boolean
+  peer?: { id: string; full_name: string; email?: string; role?: 'admin' | 'teacher' | 'student' } | null
   color: string
   created_by?: string | null
   created_at?: string
@@ -130,7 +133,8 @@ export function formatBytes(n: number): string {
 }
 
 export function initials(name?: string | null): string {
-  const parts = (name || '?').trim().split(/\s+/).filter(Boolean)
+  // Skip tokens like "(Admin)" or "-" so "Dr. Sarah Jenkins (Admin)" -> "DJ".
+  const parts = (name || '?').trim().split(/\s+/).filter(p => /^[\p{L}\p{N}]/u.test(p))
   return ((parts[0]?.[0] || '?') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase()
 }
 
