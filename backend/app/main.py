@@ -8,6 +8,7 @@ Run with: uvicorn app.main:app --reload --port 8000
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 import os
 
 # Fix for OpenMP runtime crash on Windows when loading embedding models
@@ -60,6 +61,9 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
     )
+
+    # --- Compression: JSON lists (stream, materials, chat history) shrink ~5-10x.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     # --- CORS Middleware ---
     app.add_middleware(

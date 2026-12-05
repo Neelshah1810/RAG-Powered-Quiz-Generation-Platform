@@ -65,6 +65,7 @@ export default function Sidebar() {
           <NavLink
             key={item.to}
             to={item.to}
+            title={item.label}
             className={({ isActive }) =>
               `nav-item ${isActive ? 'active' : ''}`
             }

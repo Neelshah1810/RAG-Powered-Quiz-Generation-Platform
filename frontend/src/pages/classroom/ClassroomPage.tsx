@@ -4,7 +4,7 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import api, { toastApiError } from '@/lib/api'
+import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course } from '@/lib/types'
 import { Users, BookOpen } from 'lucide-react'
 
@@ -18,7 +18,7 @@ export default function ClassroomPage() {
 
   const load = () => {
     setLoading(true)
-    api.get('/courses/')
+    cachedGet('/courses/')
       .then(r => { setCourses(Array.isArray(r.data) ? r.data : []); setFailed(false) })
       .catch(err => { setFailed(true); toastApiError(err, 'Could not load courses') })
       .finally(() => setLoading(false))
@@ -60,7 +60,7 @@ export default function ClassroomPage() {
           </p>
         </div>
       ) : (
-        <div className="grid-3">
+        <div className="grid-3 stagger">
           {visible.map((course) => (
             <div
               key={course.id}

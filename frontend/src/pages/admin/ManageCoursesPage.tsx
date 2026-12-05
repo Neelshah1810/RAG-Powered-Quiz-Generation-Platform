@@ -250,7 +250,7 @@ export default function ManageCoursesPage() {
           <button className="btn btn-primary" onClick={openCreateCourse}>Create First Course</button>
         </div>
       ) : (
-        <div className="grid-3">
+        <div className="grid-3 stagger">
           {courses.map(course => (
             <div key={course.id} className="card" style={{ overflow: 'hidden' }}>
               <div style={{ background: course.banner_color, padding: '16px 20px', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>

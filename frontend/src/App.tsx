@@ -2,38 +2,27 @@
 // Academix AI — App Router
 // ============================================================
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from '@/contexts/AuthContext'
 import AppShell from '@/components/layout/AppShell'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import RoleRoute from '@/components/RoleRoute'
 
-// Pages
+// Pages. Login is in the main bundle (first screen); every other page is its
+// own chunk, downloaded on first visit (and prefetched while idle — see
+// lib/routes.ts), so the app's first load ships a fraction of the code.
 import LoginPage from '@/pages/auth/LoginPage'
-import DashboardPage from '@/pages/dashboard/DashboardPage'
-import ClassroomPage from '@/pages/classroom/ClassroomPage'
-import CoursePage from '@/pages/classroom/CoursePage'
-import AssignmentPage from '@/pages/classroom/AssignmentPage'
-import QuizGenerationPage from '@/pages/rag/QuizGenerationPage'
-import PaperStylePage from '@/pages/rag/PaperStylePage'
-import SchedulerPage from '@/pages/scheduler/SchedulerPage'
-import NoticeBoardPage from '@/pages/notices/NoticeBoardPage'
-import ChatPage from '@/pages/chat/ChatPage'
-import ProfilePage from '@/pages/account/ProfilePage'
-import SettingsPage from '@/pages/account/SettingsPage'
-import ManageUsersPage from '@/pages/admin/ManageUsersPage'
-import ManageCoursesPage from '@/pages/admin/ManageCoursesPage'
+import { pages } from '@/lib/routes'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, staleTime: 30_000 },
-  },
-})
+const {
+  DashboardPage, ClassroomPage, CoursePage, AssignmentPage, QuizGenerationPage,
+  PaperStylePage, SchedulerPage, NoticeBoardPage, ChatPage, ProfilePage,
+  SettingsPage, ManageUsersPage, ManageCoursesPage,
+} = pages
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
+    <>
       <BrowserRouter>
         <ErrorBoundary>
           <AuthProvider>
@@ -81,14 +70,18 @@ export default function App() {
         toastOptions={{
           duration: 3000,
           style: {
-            background: '#202124',
+            background: '#1f2937',
             color: '#fff',
-            borderRadius: '8px',
+            borderRadius: '12px',
             fontSize: '14px',
+            padding: '10px 14px',
+            boxShadow: '0 10px 30px rgba(16,24,40,.22)',
           },
+          success: { iconTheme: { primary: '#34d399', secondary: '#1f2937' } },
+          error: { iconTheme: { primary: '#f87171', secondary: '#1f2937' } },
         }}
       />
       </ErrorBoundary>
-    </QueryClientProvider>
+    </>
   )
 }

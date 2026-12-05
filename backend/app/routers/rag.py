@@ -18,11 +18,12 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 
 from app.config import get_settings
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute, run_async_in_thread
 from app.models.rag import (
     AUTO_GRADED_TYPES,
     ChatRequest,
@@ -52,7 +53,8 @@ from app.services.rag.embeddings import provider_description
 from app.services.rag.llm import LLMError
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -475,7 +477,6 @@ async def reindex_document(
     Useful after a transient failure, or after switching embedding provider —
     vectors from a different model are not comparable and must be rebuilt.
     """
-    from fastapi import BackgroundTasks  # local: only needed on this path
 
     supabase = get_supabase_admin()
     rows = (
@@ -502,6 +503,7 @@ async def reindex_document(
     from app.services.rag.ingestion import ingest_document
 
     background_tasks.add_task(
+        run_async_in_thread,
         ingest_document,
         document_id=document_id,
         course_id=document["course_id"],
@@ -547,6 +549,7 @@ async def reindex_all_course_documents(
 
     for doc in docs:
         background_tasks.add_task(
+            run_async_in_thread,
             ingest_document,
             document_id=doc["id"],
             course_id=course_id,

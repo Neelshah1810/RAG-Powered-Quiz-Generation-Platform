@@ -10,6 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.dependencies import CurrentUser, get_current_user
+from app.utils.concurrency import ThreadedRoute
 from app.models.scheduler import (
     MAX_EVENT_DURATION,
     ROLE_EVENT_TYPES,
@@ -22,7 +23,8 @@ from app.models.scheduler import (
 from app.services import authz, notice_service, scheduler_service
 from app.utils.helpers import format_local_datetime
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 def _as_datetime(value) -> datetime:

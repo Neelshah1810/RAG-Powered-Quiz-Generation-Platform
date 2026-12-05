@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { Loader2, Megaphone, MessagesSquare, Plus, Search, Trash2, X } from 'lucide-react'
 import toast from 'react-hot-toast'
-import api from '@/lib/api'
+import api, { cachedGet } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import MemberPicker from './MemberPicker'
 import { errorDetail, initials } from '@/lib/chat'
@@ -115,7 +115,7 @@ export function CreateGroupModal({ onClose, onCreated }: { onClose: () => void; 
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    api.get('/courses/').then(r => {
+    cachedGet('/courses/').then(r => {
       const list = Array.isArray(r.data) ? r.data : []
       // A group can only be linked to a course you teach (admins: any).
       setCourses(user?.role === 'admin' ? list : list.filter((c: any) => c.my_role === 'teacher'))

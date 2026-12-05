@@ -3,8 +3,6 @@
    Google Workspace-inspired (Classroom + Calendar + Gemini)
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Roboto:wght@300;400;500;700&display=swap');
-@import url('https://fonts.googleapis.com/icon?family=Material+Icons+Round');
 @import "tailwindcss";
 
 /* ── CSS Custom Properties ─────────────────────────────────── */
@@ -1033,3 +1031,197 @@ textarea.input { resize: vertical; min-height: 80px; }
 .cx-row:focus-within .cx-actions { display: flex; }
 .cx-bubble-wrap:focus { outline: none; }
 .cx-group-item:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+
+/* ════════════════════════════════════════════════════════════
+   UI polish layer — refined tokens, motion and states.
+   Pure CSS (no animation library): GPU-friendly transform/opacity
+   only, and everything respects prefers-reduced-motion.
+   ════════════════════════════════════════════════════════════ */
+:root {
+  /* Slightly deeper blue: white text on it now meets WCAG AA contrast. */
+  --color-primary:      #1a73e8;
+  --color-primary-dark: #1557b0;
+  --color-primary-bg:   #e8f0fe;
+  --color-border:       #e3e6ea;
+  --color-surface-2:    #f6f8fc;
+
+  /* Softer, layered elevation */
+  --shadow-1: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  --shadow-2: 0 2px 4px rgba(16,24,40,.06), 0 6px 16px rgba(16,24,40,.08);
+  --shadow-3: 0 8px 24px rgba(16,24,40,.12), 0 2px 6px rgba(16,24,40,.06);
+
+  /* Motion */
+  --ease-out: cubic-bezier(.2,.8,.2,1);
+  --ease-spring: cubic-bezier(.34,1.4,.64,1);
+  --dur-fast: .14s;
+  --dur: .22s;
+  --focus-ring: 0 0 0 3px rgba(26,115,232,.28);
+}
+
+body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
+::selection { background: rgba(26,115,232,.18); }
+
+/* Thin, unobtrusive scrollbars */
+* { scrollbar-width: thin; scrollbar-color: rgba(95,99,104,.35) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: rgba(95,99,104,.28); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background-color: rgba(95,99,104,.45); }
+
+/* Keyboard focus that is visible but never shows on mouse click */
+:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 6px; }
+.btn:focus-visible, .nav-item:focus-visible, .tab:focus-visible { box-shadow: var(--focus-ring); }
+
+/* ── Shell ───────────────────────────────────────────────── */
+.app-topbar {
+  background: rgba(255,255,255,.86);
+  -webkit-backdrop-filter: saturate(180%) blur(10px);
+  backdrop-filter: saturate(180%) blur(10px);
+  border-bottom-color: rgba(227,230,234,.8);
+}
+.app-sidebar { border-right-color: rgba(227,230,234,.8); }
+
+.nav-item {
+  position: relative;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+.nav-item:hover { background: #eef1f5; }
+.nav-item:active { transform: scale(.98); }
+.nav-item .nav-icon { transition: transform var(--dur) var(--ease-spring), color var(--dur-fast) ease; }
+.nav-item:hover .nav-icon { transform: translateX(1px) scale(1.06); }
+.nav-item.active { background: var(--color-primary-bg); box-shadow: inset 0 0 0 1px rgba(26,115,232,.08); }
+.nav-item.active::before {
+  content: ''; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--color-primary);
+  animation: growY var(--dur) var(--ease-out);
+}
+
+/* Page entrance: a short fade when switching sections. Opacity only and
+   fill-mode "backwards": a transform (or a lingering animated style) on this
+   wrapper would become the containing block for the page's position:fixed
+   modals/slide-overs and trap them inside the content area. */
+.page-enter { animation: pageIn .26s ease-out backwards; }
+.page-fallback { animation: fadeIn .3s ease .12s both; }  /* only appears if loading is slow */
+
+/* Staggered entrance for grids/lists (add class="stagger" to the parent) */
+.stagger > * { animation: riseIn .38s var(--ease-out) backwards; }  /* nothing lingers after it ends */
+.stagger > *:nth-child(1) { animation-delay: .00s; }
+.stagger > *:nth-child(2) { animation-delay: .04s; }
+.stagger > *:nth-child(3) { animation-delay: .08s; }
+.stagger > *:nth-child(4) { animation-delay: .12s; }
+.stagger > *:nth-child(5) { animation-delay: .16s; }
+.stagger > *:nth-child(6) { animation-delay: .20s; }
+.stagger > *:nth-child(n+7) { animation-delay: .24s; }
+
+/* ── Surfaces ────────────────────────────────────────────── */
+.card { border: 1px solid rgba(227,230,234,.7); transition: box-shadow var(--dur) ease, transform var(--dur) var(--ease-out), border-color var(--dur) ease; }
+.card:hover { box-shadow: var(--shadow-2); }
+
+.course-card { border: 1px solid rgba(227,230,234,.7); transition: box-shadow var(--dur) ease, transform var(--dur) var(--ease-out); }
+.course-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-3); }
+.course-card-banner { background-image: linear-gradient(135deg, rgba(255,255,255,.14), rgba(0,0,0,.08)); background-blend-mode: overlay; }
+
+.stream-item { border: 1px solid rgba(227,230,234,.7); transition: box-shadow var(--dur) ease, transform var(--dur) var(--ease-out); }
+.stream-item:hover { transform: translateY(-1px); box-shadow: var(--shadow-2); }
+.notice-card { transition: background var(--dur-fast) ease, transform var(--dur) var(--ease-out), box-shadow var(--dur) ease; }
+.notice-card:hover { transform: translateX(2px); }
+
+/* ── Buttons ─────────────────────────────────────────────── */
+.btn { transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease; }
+.btn-primary { background: var(--color-primary); box-shadow: 0 1px 2px rgba(26,115,232,.25); }
+.btn-primary:hover:not(:disabled) { background: var(--color-primary-dark); box-shadow: 0 4px 12px rgba(26,115,232,.28); transform: translateY(-1px); }
+.btn-primary:active:not(:disabled) { transform: translateY(0) scale(.98); box-shadow: 0 1px 2px rgba(26,115,232,.25); }
+.btn-secondary:hover:not(:disabled) { border-color: rgba(26,115,232,.35); }
+.btn-danger:hover:not(:disabled) { filter: brightness(.95); box-shadow: 0 4px 12px rgba(219,68,55,.25); }
+.btn-icon { transition: background var(--dur-fast) ease, transform var(--dur-fast) ease, color var(--dur-fast) ease; }
+.btn-icon:hover:not(:disabled) { transform: scale(1.06); }
+.btn-icon:active:not(:disabled) { transform: scale(.94); }
+
+/* ── Inputs ──────────────────────────────────────────────── */
+.input { transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, background var(--dur-fast) ease; }
+.input:hover:not(:focus):not(:disabled) { border-color: #c9ced6; }
+.input:focus { border-color: var(--color-primary); box-shadow: var(--focus-ring); }
+.input:disabled { background: var(--color-surface-2); color: var(--color-text-3); }
+
+/* ── Tabs: underline slides in ───────────────────────────── */
+.tab { position: relative; border-bottom-color: transparent !important; }
+.tab::after {
+  content: ''; position: absolute; left: 12px; right: 12px; bottom: -2px; height: 3px;
+  border-radius: 3px 3px 0 0; background: var(--color-primary);
+  transform: scaleX(0); transition: transform var(--dur) var(--ease-out);
+}
+.tab.active::after { transform: scaleX(1); }
+
+/* ── Modals & panels ─────────────────────────────────────── */
+.modal-overlay { background: rgba(17,24,39,.42); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: fadeIn .18s ease; }
+.modal { animation: modalIn .26s var(--ease-spring); border: 1px solid rgba(227,230,234,.6); }
+.slideover { animation: slideFromRight .28s var(--ease-out); }
+
+/* ── Skeletons: smoother shimmer ─────────────────────────── */
+.skeleton {
+  background: linear-gradient(90deg, #eef1f5 0%, #e3e7ed 40%, #eef1f5 80%);
+  background-size: 300% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+  border-radius: 10px;
+}
+
+/* ── Badges & small things ───────────────────────────────── */
+.badge { transition: background var(--dur-fast) ease, transform var(--dur-fast) ease; }
+.cx-unread { animation: popIn .3s var(--ease-spring); }
+.avatar { box-shadow: 0 0 0 2px #fff; }
+.page-title { letter-spacing: -.01em; }
+.page-header { gap: 12px; flex-wrap: wrap; }
+
+/* Calendar cells feel interactive */
+.calendar-day { transition: background var(--dur-fast) ease; }
+.calendar-day:hover { background: #f8fafd; }
+.event-chip { transition: transform var(--dur-fast) ease, filter var(--dur-fast) ease; }
+.event-chip:hover { transform: translateX(2px); filter: brightness(.97); }
+
+/* ── Keyframes ───────────────────────────────────────────── */
+@keyframes pageIn  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes riseIn  { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes modalIn { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes popIn   { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes growY   { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+
+/* ── Small screens ───────────────────────────────────────── */
+@media (max-width: 768px) {
+  .sidebar-logo { padding: 0; justify-content: center; }
+  .sidebar-logo-text { display: none !important; }
+  .nav-item { justify-content: center; padding: 10px 0; }
+  .nav-item.active::before { left: -8px; }
+  .cx-nav-badge { position: absolute; top: 4px; right: 8px; margin: 0; min-width: 16px; height: 16px; font-size: 10px; }
+  .page-title { font-size: 20px; }
+}
+@media (max-width: 560px) {
+  .grid-3, .grid-4, .grid-2 { grid-template-columns: 1fr; }
+  .app-main { padding: 12px; }
+  .modal { width: calc(100% - 24px); max-height: calc(100vh - 24px); }
+  .modal-body { padding: 18px; }
+  .app-topbar { padding: 0 12px; gap: 8px; }
+}
+
+/* Respect users who ask for less motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Flex children default to min-width:auto, so a wide row inside the page
+   (e.g. a header with several buttons) used to stretch the whole layout past
+   the viewport on phones. Let the content area shrink instead. */
+.app-main { min-width: 0; }
+.cx-list-header .flex-between { flex-wrap: wrap; gap: 8px; }
+
+/* Calendar columns may shrink below their content on phones. */
+.calendar-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.event-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 560px) {
+  .calendar-day { min-height: 64px; padding: 4px; }
+  .calendar-day-header { padding: 8px 2px; font-size: 11px; }
+}

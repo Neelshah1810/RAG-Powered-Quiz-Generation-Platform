@@ -23,6 +23,7 @@ import logging
 from typing import Any
 
 from app.config import get_settings
+from app.utils.concurrency import on_loop_exit
 
 logger = logging.getLogger(__name__)
 
@@ -53,24 +54,38 @@ def _is_retryable(exc: Exception) -> bool:
     return any(marker in message for marker in _RETRYABLE_MARKERS)
 
 
-_client = None
+# One async client per event loop. An httpx AsyncClient is bound to the loop it
+# first ran on, and requests/background jobs now run on private loops in worker
+# threads (app/utils/concurrency.py), so a single global client would fail with
+# "attached to a different loop". Private-loop clients are closed when their
+# loop finishes (see `_close_loop_client`).
+_clients: dict = {}
 
 
 def get_client():
-    """The shared Groq client (constructed once)."""
-    global _client
-    if _client is None:
+    """The Groq client for the running event loop."""
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None:
         from groq import AsyncGroq
 
         settings = get_settings()
         if not settings.GROQ_API_KEY:
             raise LLMError("GROQ_API_KEY is not set — the RAG engine cannot generate.")
-        _client = AsyncGroq(
+        client = AsyncGroq(
             api_key=settings.GROQ_API_KEY,
             timeout=settings.GROQ_TIMEOUT_SECONDS,
             max_retries=0,  # retries are handled below so we can log them
         )
-    return _client
+        _clients[loop] = client
+    return client
+
+
+@on_loop_exit
+async def _close_loop_client() -> None:
+    client = _clients.pop(asyncio.get_running_loop(), None)
+    if client is not None:
+        await client.close()
 
 
 GROQ_FALLBACK_MODELS = [

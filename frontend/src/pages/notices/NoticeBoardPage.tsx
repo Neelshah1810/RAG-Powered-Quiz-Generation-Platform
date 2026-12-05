@@ -4,7 +4,7 @@
 // ============================================================
 import { useState, useEffect } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import api, { toastApiError } from '@/lib/api'
+import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course, Notice } from '@/lib/types'
 import { Bell, ClipboardList, Calendar, Award, AlertCircle, Trash2 } from 'lucide-react'
 import { format } from 'date-fns'
@@ -48,7 +48,7 @@ export default function NoticeBoardPage() {
   useEffect(() => {
     if (canPost) {
       // Teachers can only post to courses they teach; admins to any.
-      api.get('/courses/').then(r => {
+      cachedGet('/courses/').then(r => {
         const list = Array.isArray(r.data) ? r.data : []
         setCourses(isAdmin ? list : list.filter((c: any) => c.my_role === 'teacher'))
       }).catch(() => {})
@@ -175,7 +175,7 @@ export default function NoticeBoardPage() {
           <p className="text-muted">No notices yet</p>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="stagger" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {notices.map(notice => {
             const Icon = typeIcons[notice.notice_type] || Bell
             const color = typeColors[notice.notice_type] || '#9E9E9E'
@@ -190,15 +190,15 @@ export default function NoticeBoardPage() {
                 }}>
                   <Icon size={20} color={color} />
                 </div>
-                <div style={{ flex: 1 }}>
-                  <div className="flex-between">
-                    <span className="font-medium">{notice.title}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="flex-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <span className="font-medium" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{notice.title}</span>
                     <span className="text-muted text-small">
                       {notice.created_at ? format(new Date(notice.created_at), 'MMM d, h:mm a') : ''}
                     </span>
                   </div>
                   <p className="text-muted" style={{ marginTop: 2, fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{notice.body}</p>
-                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {notice.author_name && <span className="badge badge-gray">By: {notice.author_name}</span>}
                     {notice.course_name && <span className="badge badge-gray">{notice.course_name}</span>}
                     <span className="badge badge-gray" style={{ textTransform: 'capitalize' }}>{notice.notice_type}</span>

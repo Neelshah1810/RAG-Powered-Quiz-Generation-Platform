@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, createRef } from 'react'
 import type { KeyboardEvent } from 'react'
-import api, { apiErrorMessage } from '@/lib/api'
+import api, { apiErrorMessage, cachedGet } from '@/lib/api'
 import type { Course, GeneratedSet, GeneratedQuestion } from '@/lib/types'
 import { formatSourceText } from '@/lib/types'
 import {
@@ -74,7 +74,7 @@ export default function QuizGenerationPage() {
   )
 
   useEffect(() => {
-    api.get('/courses/').then(r => {
+    cachedGet('/courses/').then(r => {
       const list: Course[] = Array.isArray(r.data) ? r.data : []
       setCourses(list)
       if (list.length > 0) {

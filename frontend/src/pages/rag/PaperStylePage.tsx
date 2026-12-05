@@ -4,7 +4,7 @@
 // ============================================================
 import { useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import api, { toastApiError } from '@/lib/api'
+import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course, GeneratedSet } from '@/lib/types'
 import { Sparkles, Plus, Trash2, Edit3, Save, CheckCircle, FileText, Download, Layers } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -115,7 +115,7 @@ export default function PaperStylePage() {
   const [activeTab, setActiveTab] = useState<'builder' | 'history'>('builder')
 
   useEffect(() => {
-    api.get('/courses/').then(r => {
+    cachedGet('/courses/').then(r => {
       const list = Array.isArray(r.data) ? r.data : []
       setCourses(list)
       if (list.length > 0) setSelectedCourse(list[0].id)

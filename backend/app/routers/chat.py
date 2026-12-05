@@ -269,7 +269,9 @@ async def chat_socket(ws: WebSocket):
     try:
         raw = await asyncio.wait_for(ws.receive_text(), timeout=10)
         token = (json.loads(raw) or {}).get("token") or ""
-        user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        user = await run_in_threadpool(
+            get_current_user, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        )
         # The socket's authority ends when the token does; the client then
         # reconnects with its refreshed token.
         expires_at = float(jwt.get_unverified_claims(token).get("exp") or 0) or (time.time() + 3600)
