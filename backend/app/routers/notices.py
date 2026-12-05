@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute
 from app.models.notice import (
     MarkReadRequest,
     NoticeCreate,
@@ -18,7 +19,8 @@ from app.models.notice import (
 )
 from app.services import authz, notice_service
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 @router.get("/", response_model=NoticeListResponse)

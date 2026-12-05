@@ -9,7 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.dependencies import CurrentUser, get_current_user, require_role
+from app.dependencies import CurrentUser, get_current_user, invalidate_user_cache, require_role
+from app.utils.concurrency import ThreadedRoute
 from app.models.user import (
     LoginRequest,
     LoginResponse,
@@ -21,7 +22,8 @@ from app.models.user import (
 )
 from app.services import auth_service
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -75,6 +77,8 @@ async def update_my_profile(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Update your own profile. Role and email are not editable here."""
-    return await auth_service.update_user_profile(
+    updated = await auth_service.update_user_profile(
         current_user.id, data.model_dump(exclude_none=True)
     )
+    invalidate_user_cache(current_user.id)
+    return updated

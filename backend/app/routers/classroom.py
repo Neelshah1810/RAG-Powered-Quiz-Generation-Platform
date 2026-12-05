@@ -29,6 +29,7 @@ from fastapi import (
 from app.config import get_settings
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute, run_async_in_thread
 from app.models.classroom import (
     AnnouncementCreate,
     AnnouncementResponse,
@@ -54,7 +55,8 @@ from app.services.rag.ingestion import ingest_document
 from app.utils.helpers import format_local_datetime
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 def _assert_course_attachments(course_id: str, urls: Optional[list[str]]) -> None:
@@ -298,6 +300,7 @@ async def upload_material(
         ).execute()
 
         background_tasks.add_task(
+            run_async_in_thread,
             ingest_document,
             document_id=document_id,
             course_id=course_id,
@@ -508,6 +511,7 @@ async def upload_student_material(
 
     if document_id:
         background_tasks.add_task(
+            run_async_in_thread,
             ingest_document,
             document_id=document_id,
             course_id=course_id,

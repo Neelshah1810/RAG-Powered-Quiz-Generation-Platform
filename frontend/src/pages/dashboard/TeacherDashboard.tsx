@@ -5,7 +5,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { cachedGet } from '@/lib/api'
+import { addressName, timeOfDayGreeting } from '@/lib/greeting'
 import type { CalendarEvent, Course } from '@/lib/types'
 import { Sparkles, BookOpen, Calendar, Users, ChevronRight } from 'lucide-react'
 import { format, startOfDay, endOfDay } from 'date-fns'
@@ -23,7 +24,7 @@ export default function TeacherDashboard() {
       try {
         const now = new Date()
         const [c, e, t] = await Promise.allSettled([
-          api.get('/courses/'),
+          cachedGet('/courses/'),
           api.get('/scheduler/events', { params: { start_date: now.toISOString() } }),
           // Today's count: events overlapping today (local day), not "all future".
           api.get('/scheduler/events', { params: { start_date: startOfDay(now).toISOString(), end_date: endOfDay(now).toISOString() } }),
@@ -41,12 +42,12 @@ export default function TeacherDashboard() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Welcome back, {user?.full_name ? user.full_name.split(' ')[0] : 'Teacher'}!</h1>
-          <p className="text-muted" style={{ marginTop: 4 }}>Your teaching overview</p>
+          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'Teacher')} 👋</h1>
+          <p className="text-muted" style={{ marginTop: 4 }}>{format(new Date(), 'EEEE, d MMMM')} · Your teaching overview</p>
         </div>
       </div>
 
-      <div className="grid-3" style={{ marginBottom: 24 }}>
+      <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Manual Paper Style Entry */}
         <div
           className="card"

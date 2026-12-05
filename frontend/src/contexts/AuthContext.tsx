@@ -5,7 +5,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { supabase } from '@/lib/supabase'
-import api from '@/lib/api'
+import api, { clearApiCache } from '@/lib/api'
 import type { AxiosError } from 'axios'
 import type { User } from '@/lib/types'
 
@@ -84,6 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Listen for auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
+        if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') clearApiCache()
         if (event === 'SIGNED_IN' && session) {
           // Supabase holds an auth lock while this callback runs; calling back
           // into supabase.auth (the API client reads the session) inside it can
@@ -110,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const signOut = async () => {
+    clearApiCache()
     await supabase.auth.signOut()
     setUser(null)
     setProfileUnavailable(false)

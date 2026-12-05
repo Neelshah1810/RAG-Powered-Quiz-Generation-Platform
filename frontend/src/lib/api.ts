@@ -3,6 +3,7 @@
 // Automatically attaches the Supabase JWT to every request
 // ============================================================
 import axios, { AxiosError } from 'axios'
+import type { AxiosResponse } from 'axios'
 import { supabase } from './supabase'
 import toast from 'react-hot-toast'
 
@@ -27,8 +28,31 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+// ── Small GET cache for data many pages share (e.g. the course list) ──────
+// Navigating Dashboard → Classroom → Scheduler used to refetch /courses/ each
+// time. Entries live briefly, identical in-flight requests are shared, and
+// ANY write (POST/PATCH/PUT/DELETE) or sign-in/out clears the cache, so a
+// change is never hidden behind stale data.
+const getCache = new Map<string, { at: number; promise: Promise<AxiosResponse> }>()
+
+export function cachedGet<T = any>(url: string, ttlMs = 30_000): Promise<AxiosResponse<T>> {
+  const hit = getCache.get(url)
+  if (hit && Date.now() - hit.at < ttlMs) return hit.promise as Promise<AxiosResponse<T>>
+  const promise = api.get<T>(url).catch((err) => {
+    getCache.delete(url) // never cache a failure
+    throw err
+  })
+  getCache.set(url, { at: Date.now(), promise })
+  return promise
+}
+
+export function clearApiCache() {
+  getCache.clear()
+}
+
 // Attach JWT access token from Supabase session on every request
 api.interceptors.request.use(async (config) => {
+  if ((config.method || 'get').toLowerCase() !== 'get') clearApiCache()
   const { data: { session } } = await supabase.auth.getSession()
   if (session?.access_token) {
     config.headers.Authorization = `Bearer ${session.access_token}`

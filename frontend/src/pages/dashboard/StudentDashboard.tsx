@@ -5,7 +5,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { cachedGet } from '@/lib/api'
+import { addressName, timeOfDayGreeting } from '@/lib/greeting'
 import type { CalendarEvent, Course } from '@/lib/types'
 import { Sparkles, BookOpen, Calendar, Clock, ChevronRight } from 'lucide-react'
 import { format } from 'date-fns'
@@ -22,7 +23,7 @@ export default function StudentDashboard() {
     const load = async () => {
       try {
         const [c, e] = await Promise.allSettled([
-          api.get('/courses/'),
+          cachedGet('/courses/'),
           api.get('/scheduler/events', { params: { start_date: new Date().toISOString() } }),
         ])
         if (c.status === 'fulfilled') setCourses(Array.isArray(c.value.data) ? c.value.data : [])
@@ -41,12 +42,12 @@ export default function StudentDashboard() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Welcome back, {user?.full_name ? user.full_name.split(' ')[0] : 'User'}!</h1>
-          <p className="text-muted" style={{ marginTop: 4 }}>Here's what's happening today</p>
+          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'there')} 👋</h1>
+          <p className="text-muted" style={{ marginTop: 4 }}>{format(new Date(), 'EEEE, d MMMM')} · Here's what's happening today</p>
         </div>
       </div>
 
-      <div className="grid-3" style={{ marginBottom: 24 }}>
+      <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Quiz Generation */}
         <div
           className="card"

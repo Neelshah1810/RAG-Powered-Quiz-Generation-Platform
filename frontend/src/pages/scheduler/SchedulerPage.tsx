@@ -4,7 +4,7 @@
 // ============================================================
 import { useState, useEffect, useCallback } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import api, { toastApiError } from '@/lib/api'
+import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { CalendarEvent, User } from '@/lib/types'
 import { ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Loader2 } from 'lucide-react'
 import {
@@ -57,7 +57,7 @@ export default function SchedulerPage() {
     : user?.role === 'teacher' ? courses.filter(c => c.my_role === 'teacher') : []
 
   useEffect(() => {
-    api.get('/courses/').then(r => setCourses(Array.isArray(r.data) ? r.data : [])).catch(() => {})
+    cachedGet('/courses/').then(r => setCourses(Array.isArray(r.data) ? r.data : [])).catch(() => {})
     api.get('/users/staff').then(r => setStaffList(Array.isArray(r.data) ? r.data : [])).catch(() => {})
   }, [])
 
@@ -250,12 +250,12 @@ export default function SchedulerPage() {
       </div>
 
       {/* Month Navigation */}
-      <div className="flex-between" style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div className="flex-between" style={{ marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button className="btn btn-ghost btn-icon" onClick={() => setCurrentMonth(subMonths(currentMonth, 1))}>
             <ChevronLeft size={20} />
           </button>
-          <h2 style={{ fontSize: 20, minWidth: 200, textAlign: 'center' }}>
+          <h2 style={{ fontSize: 20, minWidth: 'min(200px, 40vw)', textAlign: 'center' }}>
             {format(currentMonth, 'MMMM yyyy')}
           </h2>
           <button className="btn btn-ghost btn-icon" onClick={() => setCurrentMonth(addMonths(currentMonth, 1))}>
