@@ -2,8 +2,9 @@
 // Academix AI — Top App Bar
 // Google Workspace-style top bar with search + account
 // ============================================================
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import api from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import { Search, Bell, LogOut, Settings, User } from 'lucide-react'
 
@@ -11,6 +12,27 @@ export default function TopBar() {
   const { user, signOut } = useAuth()
   const navigate = useNavigate()
   const [showMenu, setShowMenu] = useState(false)
+  const location = useLocation()
+  const [params] = useSearchParams()
+  const [query, setQuery] = useState(params.get('q') || '')
+  const [unreadNotices, setUnreadNotices] = useState(0)
+
+  // Keep the box in sync when the URL's ?q= changes (e.g. back button).
+  useEffect(() => { setQuery(params.get('q') || '') }, [params])
+
+  // Notice badge: refresh on navigation (cheap count endpoint).
+  useEffect(() => {
+    let cancelled = false
+    api.get('/notices/unread-count')
+      .then(r => { if (!cancelled) setUnreadNotices(Number(r.data?.unread_count) || 0) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [location.pathname])
+
+  const runSearch = () => {
+    const q = query.trim()
+    navigate(q ? `/classroom?q=${encodeURIComponent(q)}` : '/classroom')
+  }
 
   const handleLogout = async () => {
     await signOut()
@@ -37,7 +59,11 @@ export default function TopBar() {
         />
         <input
           className="input"
-          placeholder="Search courses, assignments, quizzes..."
+          placeholder="Search your courses…"
+          aria-label="Search courses"
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') runSearch() }}
           style={{
             paddingLeft: 42,
             borderRadius: 24,
@@ -57,6 +83,11 @@ export default function TopBar() {
         style={{ position: 'relative' }}
       >
         <Bell size={20} />
+        {unreadNotices > 0 && (
+          <span className="cx-unread" style={{ position: 'absolute', top: 2, right: 0, minWidth: 18, height: 18, fontSize: 10, background: 'var(--color-danger)' }}>
+            {unreadNotices > 99 ? '99+' : unreadNotices}
+          </span>
+        )}
       </button>
 
       {/* Account menu */}

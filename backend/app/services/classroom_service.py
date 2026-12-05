@@ -98,8 +98,13 @@ async def list_announcements(course_id: str, limit: int = 50) -> list[dict]:
     ]
 
 
-async def delete_announcement(announcement_id: str) -> None:
-    get_supabase_admin().table("announcements").delete().eq("id", announcement_id).execute()
+async def delete_announcement(course_id: str, announcement_id: str) -> bool:
+    """Delete an announcement of *this* course. False if it isn't one."""
+    result = (
+        get_supabase_admin().table("announcements").delete()
+        .eq("id", announcement_id).eq("course_id", course_id).execute()
+    )
+    return bool(result.data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -219,18 +224,30 @@ async def delete_material(material_id: str) -> Optional[dict]:
     return material
 
 
-async def list_topics(course_id: str) -> list[str]:
-    """Distinct topic tags in use on a course, for the topic filter."""
+_MATERIAL_DOC = "content_documents!materials_document_id_fkey"
+
+
+def _is_pyq(row: dict) -> bool:
+    doc = row.get(_MATERIAL_DOC) or row.get("content_documents") or {}
+    return (doc or {}).get("source_type") == "pyq"
+
+
+async def list_topics(course_id: str, hide_pyq: bool = False) -> list[str]:
+    """
+    Distinct topic tags in use on a course, for the topic filter. Students
+    (hide_pyq) don't get tags that only exist on PYQ papers (PRD §14).
+    """
     result = (
         get_supabase_admin()
         .table("materials")
-        .select("topic_tag")
+        .select(f"topic_tag, {_MATERIAL_DOC}(source_type)")
         .eq("course_id", course_id)
         .execute()
     )
     topics = {
         (row.get("topic_tag") or "").strip()
         for row in (result.data or [])
+        if not (hide_pyq and _is_pyq(row))
     }
     return sorted(t for t in topics if t)
 
@@ -320,8 +337,11 @@ async def list_assignments(
         _flatten(assignment, _ASSIGNMENT_AUTHOR, {"full_name": "author_name"})
         rows = by_assignment.get(assignment["id"], [])
 
-        assignment["submission_count"] = len(rows)
-        assignment["graded_count"] = sum(1 for r in rows if r.get("status") == "graded")
+        if student_id is None:
+            # Class-wide counts are for staff only; a student must not learn
+            # how many classmates have submitted or been graded.
+            assignment["submission_count"] = len(rows)
+            assignment["graded_count"] = sum(1 for r in rows if r.get("status") == "graded")
         if expected_student_count is not None:
             assignment["expected_submission_count"] = expected_student_count
 
@@ -455,6 +475,24 @@ async def list_student_assignments(student_id: str, course_ids: list[str]) -> li
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _due_at(assignment_id: str):
+    rows = (
+        get_supabase_admin().table("assignments").select("due_at")
+        .eq("id", assignment_id).limit(1).execute().data or []
+    )
+    return _parse_timestamp(rows[0].get("due_at")) if rows else None
+
+
+def _mark_late(submission: dict, due) -> dict:
+    """
+    `is_late` survives grading: status flips to "graded", which used to erase
+    the fact that the work came in after the deadline.
+    """
+    submitted = _parse_timestamp(submission.get("submitted_at"))
+    submission["is_late"] = bool(due and submitted and submitted > due)
+    return submission
+
+
 async def create_submission(
     assignment_id: str,
     student_id: str,
@@ -548,8 +586,10 @@ async def list_submissions(assignment_id: str, course_id: str) -> list[dict]:
 
     rows: list[dict] = []
     seen_students: set[str] = set()
+    due = _due_at(assignment_id)
 
     for submission in submitted:
+        _mark_late(submission, due)
         _flatten(
             submission,
             _SUBMISSION_STUDENT,
@@ -618,7 +658,7 @@ async def get_student_submission(assignment_id: str, student_id: str) -> Optiona
         submission["grade"] = grades[0] if grades else None
     else:
         submission["grade"] = grades
-    return submission
+    return _mark_late(submission, _due_at(assignment_id))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -699,12 +739,13 @@ async def count_pending_grading(course_ids: list[str]) -> int:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-async def get_course_stream(course_id: str, limit: int = 50) -> list[dict]:
+async def get_course_stream(course_id: str, limit: int = 50, hide_pyq: bool = False) -> list[dict]:
     """
     The course home feed (PRD §9, "Stream").
 
     Announcements, new material and new assignments merged into one
-    reverse-chronological list.
+    reverse-chronological list. With `hide_pyq` (students), PYQ papers are
+    left out, as they are from the Classwork list (PRD §14).
     """
     supabase = get_supabase_admin()
 
@@ -719,12 +760,14 @@ async def get_course_stream(course_id: str, limit: int = 50) -> list[dict]:
 
     materials = (
         supabase.table("materials")
-        .select(f"id, title, description, file_url, file_name, topic_tag, created_at, uploaded_by, {_MATERIAL_UPLOADER}(full_name, avatar_url)")
+        .select(f"id, title, description, file_url, file_name, topic_tag, created_at, uploaded_by, {_MATERIAL_UPLOADER}(full_name, avatar_url), {_MATERIAL_DOC}(source_type)")
         .eq("course_id", course_id)
         .order("created_at", desc=True)
         .limit(limit)
         .execute()
     ).data or []
+    if hide_pyq:
+        materials = [m for m in materials if not _is_pyq(m)]
 
     assignments = (
         supabase.table("assignments")

@@ -98,6 +98,8 @@ class Settings(BaseSettings):
 
     # ── Application ─────────────────────────────────────────────────────────
     APP_NAME: str = "Academix AI"
+    # Used to render event times in notices/emails (the API stores UTC).
+    INSTITUTE_TIMEZONE: str = "Asia/Kolkata"
     APP_ENV: str = "development"
     DEBUG: bool = True
     FRONTEND_URL: str = "http://localhost:5173"

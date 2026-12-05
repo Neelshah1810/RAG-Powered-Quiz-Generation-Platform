@@ -74,6 +74,8 @@ export default function App() {
         </ErrorBoundary>
       </BrowserRouter>
 
+      {/* A toast that fails to render must not take the whole app down. */}
+      <ErrorBoundary silent>
       <Toaster
         position="bottom-right"
         toastOptions={{
@@ -86,6 +88,7 @@ export default function App() {
           },
         }}
       />
+      </ErrorBoundary>
     </QueryClientProvider>
   )
 }

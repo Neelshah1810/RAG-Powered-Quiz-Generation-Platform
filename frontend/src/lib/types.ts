@@ -119,6 +119,8 @@ export interface Submission {
   text_response?: string
   submitted_at: string
   status: 'not_submitted' | 'submitted' | 'late' | 'graded'
+  /** Submitted after the due date; unlike status 'late' it survives grading. */
+  is_late?: boolean
   student_name?: string
   student_email?: string
   grade?: Grade
@@ -165,6 +167,10 @@ export interface CalendarEvent {
   course_name?: string
   creator_name?: string
   semester?: string
+  invitee_id?: string
+  assignment_id?: string
+  is_all_day?: boolean
+  can_edit?: boolean
 }
 
 // ── Notice Board ──────────────────────────────────────────────

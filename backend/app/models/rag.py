@@ -28,7 +28,7 @@ AUTO_GRADED_TYPES: frozenset[str] = frozenset({"mcq", "true_false", "fill_blank"
 class ContentDocumentResponse(BaseModel):
     id: str
     course_id: str
-    uploaded_by: str
+    uploaded_by: Optional[str] = None  # NULL once the author account is deleted
     material_id: Optional[str] = None
     file_url: str
     file_name: str

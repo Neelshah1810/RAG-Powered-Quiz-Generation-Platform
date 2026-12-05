@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, createRef } from 'react'
 import type { KeyboardEvent } from 'react'
-import api from '@/lib/api'
+import api, { apiErrorMessage } from '@/lib/api'
 import type { Course, GeneratedSet, GeneratedQuestion } from '@/lib/types'
 import { formatSourceText } from '@/lib/types'
 import {
@@ -227,7 +227,7 @@ export default function QuizGenerationPage() {
         id: uid(),
         role: 'assistant',
         kind: 'text',
-        text: err.response?.data?.detail || 'Sorry — I could not process your request right now. Please try again.',
+        text: apiErrorMessage(err, 'Sorry — I could not process your request right now. Please try again.'),
       })
     }
     setBusy(false)
@@ -315,7 +315,7 @@ export default function QuizGenerationPage() {
         id: uid(),
         role: 'assistant',
         kind: 'text',
-        text: err.response?.data?.detail || 'Generation failed. Please check backend LLM status.',
+        text: apiErrorMessage(err, 'Generation failed. Please check backend LLM status.'),
       })
     }
     setGenerating(false)
@@ -390,7 +390,7 @@ export default function QuizGenerationPage() {
         id: uid(),
         role: 'assistant',
         kind: 'text',
-        text: err.response?.data?.detail || 'Failed to generate mind map. The document might need to be re-indexed.',
+        text: apiErrorMessage(err, 'Failed to generate mind map. The document might need to be re-indexed.'),
       })
     }
     

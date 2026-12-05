@@ -34,7 +34,9 @@ export default function SettingsPage() {
       const { error } = await supabase.auth.updateUser({ password: next })
       if (error) { toast.error(error.message || 'Could not change password'); return }
       setCurrent(''); setNext(''); setConfirm('')
-      toast.success('Password changed')
+      // A changed password should end other sessions (e.g. a stolen login).
+      const { error: othersError } = await supabase.auth.signOut({ scope: 'others' })
+      toast.success(othersError ? 'Password changed' : 'Password changed — other devices were signed out')
     } finally {
       setSaving(false)
     }

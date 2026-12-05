@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
 import type { Assignment, Submission } from '@/lib/types'
 import { ArrowLeft, ClipboardList, Download, Upload, Eye, FileText } from 'lucide-react'
 import { format } from 'date-fns'
@@ -87,7 +87,7 @@ export default function AssignmentPage() {
       setFile(null)
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Submission failed')
+      toastApiError(err, 'Submission failed')
     }
     setSubmitting(false)
   }
@@ -101,16 +101,19 @@ export default function AssignmentPage() {
       setFile(null)
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Could not unsubmit')
+      toastApiError(err, 'Could not unsubmit')
     }
   }
 
   const gradeOne = async (submissionId: string) => {
     if (!courseId) return
     const draft = gradeDrafts[submissionId]
-    const points = Number(draft?.points)
-    if (Number.isNaN(points) || points < 0) {
-      toast.error('Enter a valid score')
+    const raw = (draft?.points ?? '').trim()
+    // Number('') is 0 — an empty box must not silently record a zero grade.
+    const points = Number(raw)
+    const max = assignment?.max_points ?? Infinity
+    if (raw === '' || Number.isNaN(points) || points < 0 || points > max) {
+      toast.error(`Enter a score between 0 and ${max}`)
       return
     }
     try {
@@ -122,7 +125,7 @@ export default function AssignmentPage() {
       toast.success('Grade saved')
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Grading failed')
+      toastApiError(err, 'Grading failed')
     }
   }
 
@@ -247,8 +250,8 @@ export default function AssignmentPage() {
 
           {submitted && !graded && (
             <div style={{ marginBottom: 16 }}>
-              <span className="badge badge-blue" style={{ textTransform: 'capitalize' }}>
-                {mySubmission?.status || assignment.my_status}
+              <span className={`badge ${mySubmission?.is_late ? 'badge-yellow' : 'badge-blue'}`} style={{ textTransform: 'capitalize' }}>
+                {mySubmission?.is_late ? 'Turned in late' : 'Turned in'}
               </span>
               {mySubmission?.submitted_at && (
                 <span className="text-muted text-small" style={{ marginLeft: 8 }}>
@@ -275,25 +278,25 @@ export default function AssignmentPage() {
             </div>
           )}
 
-          {!graded && (
+          {/* Turned-in work is shown above with Unsubmit (Google Classroom
+              behaviour); the form only appears when there is nothing turned in. */}
+          {!graded && !submitted && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="input-group">
                 <label className="input-label">Written response</label>
                 <textarea className="input" rows={4} value={textResponse}
                   onChange={e => setTextResponse(e.target.value)}
-                  placeholder="Type your answer..."
-                  disabled={submitted && !graded} />
+                  placeholder="Type your answer..." />
               </div>
               {assignment.allow_hand_in !== false && (
                 <div className="input-group">
                   <label className="input-label">Attach file (optional)</label>
-                  <input type="file" className="input" onChange={e => setFile(e.target.files?.[0] || null)}
-                    disabled={submitted && !graded} />
+                  <input type="file" className="input" onChange={e => setFile(e.target.files?.[0] || null)} />
                 </div>
               )}
               <button className="btn btn-primary" onClick={submitWork}
-                disabled={submitting || (submitted && !graded && !file && !textResponse.trim())}>
-                <Upload size={16} /> {submitted ? 'Resubmit' : 'Turn in'}
+                disabled={submitting || (!file && !textResponse.trim())}>
+                <Upload size={16} /> {submitting ? 'Turning in…' : 'Turn in'}
               </button>
             </div>
           )}
@@ -320,9 +323,12 @@ export default function AssignmentPage() {
                       <div className="font-medium">{s.student_name || 'Student'}</div>
                       <div className="text-muted text-small">{s.student_email}</div>
                     </div>
-                    <span className={`badge ${s.status === 'graded' ? 'badge-green' : s.status === 'not_submitted' ? 'badge-gray' : 'badge-blue'}`}>
-                      {s.status.replace('_', ' ')}
-                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {s.is_late && <span className="badge badge-yellow">Late</span>}
+                      <span className={`badge ${s.status === 'graded' ? 'badge-green' : s.status === 'not_submitted' ? 'badge-gray' : 'badge-blue'}`} style={{ textTransform: 'capitalize' }}>
+                        {s.status === 'late' ? 'submitted' : s.status.replace('_', ' ')}
+                      </span>
+                    </div>
                   </div>
 
                   {s.status === 'not_submitted' ? (

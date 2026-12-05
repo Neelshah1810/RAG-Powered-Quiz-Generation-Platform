@@ -154,7 +154,14 @@ export default function ChatPage() {
 function GroupListItem({ group: g, active, onClick }: { group: ChatGroup; active: boolean; onClick: () => void }) {
   const unread = g.unread_count || 0
   return (
-    <div className={`cx-group-item ${active ? 'active' : ''}`} onClick={onClick}>
+    <div
+      className={`cx-group-item ${active ? 'active' : ''}`}
+      onClick={onClick}
+      role="button"
+      tabIndex={0}
+      aria-current={active ? 'true' : undefined}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick() } }}
+    >
       <div className="cx-group-avatar" style={{ background: g.color }}>{initials(g.name)}</div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div className="flex-between" style={{ gap: 8 }}>
@@ -204,6 +211,9 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
     api.get(`/chat/groups/${group.id}`).then(r => setDetail(r.data)).catch(() => {})
   }, [group.id])
 
+  // When the latest page was last fetched — attachment URLs are signed for 6 h.
+  const fetchedAt = useRef(0)
+
   const loadLatest = useCallback(async () => {
     try {
       const { data } = await api.get(`/chat/groups/${group.id}/messages`, { params: { limit: PAGE } })
@@ -211,10 +221,36 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
       stickToBottom.current = true
       setMessages(list)
       setHasMore(list.length === PAGE)
+      fetchedAt.current = Date.now()
     } catch (err: any) {
       if (err?.response?.status === 404) onGroupGone()
     } finally {
       setLoading(false)
+    }
+  }, [group.id, onGroupGone])
+
+  // After a reconnect: merge the latest page into what's loaded instead of
+  // replacing it, so scrolled-up history and the scroll position survive.
+  const catchUp = useCallback(async () => {
+    try {
+      const { data } = await api.get(`/chat/groups/${group.id}/messages`, { params: { limit: PAGE } })
+      const latest: ChatMessage[] = Array.isArray(data) ? data : []
+      if (!latest.length) return
+      const el = scroller.current
+      stickToBottom.current = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120
+      setMessages(ms => {
+        if (!ms.length) return latest
+        const byId = new Map(latest.map(m => [m.id, m]))
+        const merged = ms.map(m => byId.get(m.id) || m)
+        const known = new Set(ms.map(m => m.id))
+        const oldestLatest = latest[0].created_at
+        // If the gap is larger than one page we can't stitch reliably — reset.
+        if (!known.has(latest[0].id) && ms[ms.length - 1].created_at < oldestLatest) return latest
+        return [...merged, ...latest.filter(m => !known.has(m.id))]
+      })
+      fetchedAt.current = Date.now()
+    } catch (err: any) {
+      if (err?.response?.status === 404) onGroupGone()
     }
   }, [group.id, onGroupGone])
 
@@ -228,7 +264,7 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
 
   // Real-time events for this group.
   useEffect(() => subscribe((e: ChatEvent) => {
-    if (e.type === 'ready') { void loadLatest(); return }  // reconnected: catch up
+    if (e.type === 'ready') { void catchUp(); return }  // reconnected: merge what we missed
     if (!('group_id' in e) || e.group_id !== group.id) return
     if (e.type === 'message.new') {
       const el = scroller.current
@@ -246,7 +282,7 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
     } else if (e.type === 'typing') {
       setTyping(t => ({ ...t, [e.user_id]: { name: e.name, until: Date.now() + 4000 } }))
     }
-  }), [subscribe, group.id, meId, markRead, loadDetail, loadLatest, onGroupGone])
+  }), [subscribe, group.id, meId, markRead, loadDetail, catchUp, onGroupGone])
 
   // Expire typing indicators.
   useEffect(() => {
@@ -263,10 +299,15 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
 
   // Mark read when the tab regains focus.
   useEffect(() => {
-    const onVisible = () => { if (document.visibilityState === 'visible') markRead(group.id) }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      markRead(group.id)
+      // Signed attachment links expire after 6 h; refresh well before that.
+      if (fetchedAt.current && Date.now() - fetchedAt.current > 4 * 3600_000) void loadLatest()
+    }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [group.id, markRead])
+  }, [group.id, markRead, loadLatest])
 
   // Scroll management: stick to bottom for new messages, keep position when loading older.
   useLayoutEffect(() => {

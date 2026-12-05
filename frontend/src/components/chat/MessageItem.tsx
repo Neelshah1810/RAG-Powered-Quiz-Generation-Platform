@@ -87,7 +87,7 @@ function MessageItem({
             {initials(m.sender?.full_name)}
           </div>)}
 
-      <div className="cx-bubble-wrap" ref={wrapRef}>
+      <div className="cx-bubble-wrap" ref={wrapRef} tabIndex={m.deleted ? undefined : 0}>
         {!m.deleted && (
           <div className="cx-actions">
             <button aria-label="React" onClick={() => setPickerOpen(o => !o)}><SmilePlus size={16} /></button>

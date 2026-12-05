@@ -8,7 +8,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import api from '@/lib/api'
 import type { CalendarEvent, Course } from '@/lib/types'
 import { Sparkles, BookOpen, Calendar, Users, ChevronRight } from 'lucide-react'
-import { format } from 'date-fns'
+import { format, startOfDay, endOfDay } from 'date-fns'
 
 export default function TeacherDashboard() {
   const { user } = useAuth()
@@ -16,16 +16,21 @@ export default function TeacherDashboard() {
   const [courses, setCourses] = useState<Course[]>([])
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [loading, setLoading] = useState(true)
+  const [todayCount, setTodayCount] = useState(0)
 
   useEffect(() => {
     const load = async () => {
       try {
-        const [c, e] = await Promise.all([
+        const now = new Date()
+        const [c, e, t] = await Promise.allSettled([
           api.get('/courses/'),
-          api.get('/scheduler/events', { params: { start_date: new Date().toISOString() } }),
+          api.get('/scheduler/events', { params: { start_date: now.toISOString() } }),
+          // Today's count: events overlapping today (local day), not "all future".
+          api.get('/scheduler/events', { params: { start_date: startOfDay(now).toISOString(), end_date: endOfDay(now).toISOString() } }),
         ])
-        setCourses(Array.isArray(c.data) ? c.data : [])
-        setEvents(Array.isArray(e.data) ? e.data.slice(0, 5) : [])
+        if (c.status === 'fulfilled') setCourses(Array.isArray(c.value.data) ? c.value.data : [])
+        if (e.status === 'fulfilled') setEvents(Array.isArray(e.value.data) ? e.value.data.slice(0, 5) : [])
+        if (t.status === 'fulfilled') setTodayCount(Array.isArray(t.value.data) ? t.value.data.length : 0)
       } catch { /* ignore */ }
       setLoading(false)
     }
@@ -86,7 +91,7 @@ export default function TeacherDashboard() {
         <div className="card" style={{ padding: 24 }}>
           <Calendar size={28} color="#DB4437" style={{ marginBottom: 12 }} />
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Today's Events</h3>
-          <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>{events.length}</p>
+          <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>{todayCount}</p>
           <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => navigate('/scheduler')}>
             View Calendar
           </button>

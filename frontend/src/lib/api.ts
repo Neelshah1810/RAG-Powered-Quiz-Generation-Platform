@@ -75,3 +75,30 @@ api.interceptors.response.use(
 )
 
 export default api
+
+/**
+ * Readable message from an API error. FastAPI returns `detail` as a string for
+ * HTTPException but as an array of {msg} objects for 422 validation errors —
+ * passing that array straight to toast() crashes React.
+ */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  const detail = (err as AxiosError<{ detail?: unknown }>)?.response?.data?.detail
+  if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail) && detail.length) {
+    return detail
+      .map((d: any) => String(d?.msg || '').replace(/^Value error, /, ''))
+      .filter(Boolean)
+      .join('; ') || fallback
+  }
+  return fallback
+}
+
+/**
+ * Toast an API error unless the response interceptor already did
+ * (403 and 5xx are toasted globally; 401 redirects to login).
+ */
+export function toastApiError(err: unknown, fallback: string): void {
+  const status = (err as AxiosError)?.response?.status
+  if (status === 401 || status === 403 || (status && status >= 500)) return
+  toast.error(apiErrorMessage(err, fallback))
+}

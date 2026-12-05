@@ -2,11 +2,12 @@
 // Academix AI — Manage Users Page (Admin)
 // User list with search and 3 role tabs (Admin, Teachers, Students)
 // ============================================================
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
+import { useAuth } from '@/contexts/AuthContext'
 import type { User } from '@/lib/types'
-import { Users, Plus, Search, Trash2 } from 'lucide-react'
+import { Plus, Search, Trash2, KeyRound } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 type RoleTab = 'admin' | 'teacher' | 'student'
@@ -20,6 +21,12 @@ export default function ManageUsersPage() {
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const { user: me } = useAuth()
+  const requestId = useRef(0)
+  const [resetFor, setResetFor] = useState<User | null>(null)
+  const [newPassword, setNewPassword] = useState('')
+  const [creating, setCreating] = useState(false)
 
   // Initialise tab from the URL query parameter, default to 'admin'
   const tabFromUrl = searchParams.get('tab')
@@ -50,21 +57,33 @@ export default function ManageUsersPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
-  useEffect(() => { loadUsers() }, [activeTab, search])
+  // Debounce typing so each keystroke doesn't fire a request.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300)
+    return () => clearTimeout(t)
+  }, [search])
+
+  useEffect(() => { void loadUsers() }, [activeTab, debouncedSearch])
 
   const loadUsers = async () => {
+    const id = ++requestId.current
     setLoading(true)
     try {
-      const params: any = { role: activeTab }
-      if (search) params.search = search
+      const params: any = { role: activeTab, limit: 1000 }
+      if (debouncedSearch) params.search = debouncedSearch
       const { data } = await api.get('/users/', { params })
-      setUsers(data || [])
-    } catch { /* ignore */ }
-    setLoading(false)
+      // A slower, older response must not overwrite newer results.
+      if (id === requestId.current) setUsers(Array.isArray(data) ? data : [])
+    } catch (err) {
+      if (id === requestId.current) toastApiError(err, 'Could not load users')
+    }
+    if (id === requestId.current) setLoading(false)
   }
 
   const createUser = async () => {
-    if (!formEmail || !formName || !formPassword) { toast.error('Fill all required fields'); return }
+    if (!formEmail.trim() || !formName.trim() || !formPassword) { toast.error('Fill all required fields'); return }
+    if (formPassword.length < 8) { toast.error('Password must be at least 8 characters'); return }
+    setCreating(true)
     try {
       await api.post('/auth/signup', {
         email: formEmail, full_name: formName,
@@ -76,17 +95,49 @@ export default function ManageUsersPage() {
       setFormEmail(''); setFormName(''); setFormPassword(''); setFormRole('student'); setFormDept('')
       loadUsers()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to create user')
+      toastApiError(err, 'Failed to create user')
+    } finally {
+      setCreating(false)
     }
   }
 
-  const deleteUser = async (userId: string, userName: string) => {
-    if (!confirm(`Delete user "${userName}"? This cannot be undone.`)) return
+  const deleteUser = async (u: User) => {
+    let warning = ''
+    if (u.role === 'teacher' || u.role === 'admin') {
+      try {
+        const { data } = await api.get(`/users/${u.id}/courses`)
+        const n = Array.isArray(data) ? data.length : 0
+        if (n) warning = `\n\nThey are enrolled in ${n} course${n === 1 ? '' : 's'}. Content they posted stays in those courses.`
+      } catch { /* the confirm still works without the count */ }
+    } else {
+      warning = "\n\nTheir submissions, grades and quiz attempts will be deleted."
+    }
+    if (!confirm(`Delete user "${u.full_name}" (${u.email})? This cannot be undone.${warning}`)) return
     try {
-      await api.delete(`/users/${userId}`)
+      await api.delete(`/users/${u.id}`)
       toast.success('User deleted')
       loadUsers()
-    } catch { toast.error('Failed to delete') }
+    } catch (err) { toastApiError(err, 'Failed to delete user') }
+  }
+
+  const changeRole = async (u: User, role: User['role']) => {
+    if (role === u.role) return
+    if (!confirm(`Change ${u.full_name}'s role from ${u.role} to ${role}?`)) return
+    try {
+      await api.patch(`/users/${u.id}/role`, { role })
+      toast.success(`${u.full_name} is now a ${role}`)
+      loadUsers()
+    } catch (err) { toastApiError(err, 'Could not change role') }
+  }
+
+  const resetPassword = async () => {
+    if (!resetFor) return
+    if (newPassword.length < 8) { toast.error('Password must be at least 8 characters'); return }
+    try {
+      await api.post(`/users/${resetFor.id}/password`, { password: newPassword })
+      toast.success(`Password updated for ${resetFor.full_name}`)
+      setResetFor(null); setNewPassword('')
+    } catch (err) { toastApiError(err, 'Could not reset password') }
   }
 
   const roleColors: Record<string, string> = { admin: 'badge-purple', teacher: 'badge-blue', student: 'badge-green' }
@@ -135,7 +186,7 @@ export default function ManageUsersPage() {
               <th style={{ padding: '12px 16px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--color-text-2)', textTransform: 'uppercase' }}>Email</th>
               <th style={{ padding: '12px 16px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--color-text-2)', textTransform: 'uppercase' }}>Role</th>
               <th style={{ padding: '12px 16px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--color-text-2)', textTransform: 'uppercase' }}>Department</th>
-              <th style={{ padding: '12px 16px', width: 60 }}></th>
+              <th style={{ padding: '12px 16px', width: 100 }}></th>
             </tr>
           </thead>
           <tbody>
@@ -148,21 +199,35 @@ export default function ManageUsersPage() {
                 <td style={{ padding: '12px 16px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <div className="avatar" style={{ width: 32, height: 32, fontSize: 12 }}>
-                      {u.full_name?.charAt(0)}
+                      {(u.full_name || u.email || '?').trim().charAt(0).toUpperCase()}
                     </div>
                     <span className="font-medium">{u.full_name}</span>
                   </div>
                 </td>
                 <td style={{ padding: '12px 16px' }} className="text-muted">{u.email}</td>
                 <td style={{ padding: '12px 16px' }}>
-                  <span className={`badge ${roleColors[u.role] || 'badge-gray'}`}>{u.role}</span>
+                  {u.id === me?.id ? (
+                    <span className={`badge ${roleColors[u.role] || 'badge-gray'}`}>{u.role} (you)</span>
+                  ) : (
+                    <select className="input" value={u.role} onChange={e => void changeRole(u, e.target.value as User['role'])}
+                      style={{ padding: '4px 8px', width: 'auto', fontSize: 13 }} aria-label={`Role of ${u.full_name}`}>
+                      <option value="student">student</option>
+                      <option value="teacher">teacher</option>
+                      <option value="admin">admin</option>
+                    </select>
+                  )}
                 </td>
                 <td style={{ padding: '12px 16px' }} className="text-muted">{u.department || '—'}</td>
-                <td style={{ padding: '12px 16px' }}>
-                  <button className="btn btn-ghost btn-icon" onClick={() => deleteUser(u.id, u.full_name)}
-                    style={{ color: 'var(--color-danger)' }}>
-                    <Trash2 size={16} />
+                <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
+                  <button className="btn btn-ghost btn-icon" title="Reset password" onClick={() => { setResetFor(u); setNewPassword('') }}>
+                    <KeyRound size={16} />
                   </button>
+                  {u.id !== me?.id && (
+                    <button className="btn btn-ghost btn-icon" title="Delete user" onClick={() => void deleteUser(u)}
+                      style={{ color: 'var(--color-danger)' }}>
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -189,7 +254,7 @@ export default function ManageUsersPage() {
               </div>
               <div className="input-group">
                 <label className="input-label">Password *</label>
-                <input className="input" type="password" value={formPassword} onChange={e => setFormPassword(e.target.value)} />
+                <input className="input" type="password" value={formPassword} minLength={8} placeholder="At least 8 characters" onChange={e => setFormPassword(e.target.value)} />
               </div>
               <div className="grid-2">
                 <div className="input-group">
@@ -208,7 +273,29 @@ export default function ManageUsersPage() {
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setShowCreate(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={createUser}>Create User</button>
+              <button className="btn btn-primary" onClick={createUser} disabled={creating}>{creating ? 'Creating…' : 'Create User'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {resetFor && (
+        <div className="modal-overlay" onClick={() => setResetFor(null)}>
+          <div className="modal" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Reset password</h3>
+              <button className="btn btn-ghost btn-icon" onClick={() => setResetFor(null)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p className="text-muted text-small">Set a new password for <strong>{resetFor.full_name}</strong> ({resetFor.email}). Share it with them securely.</p>
+              <input className="input" type="password" autoFocus placeholder="New password (min 8 characters)"
+                value={newPassword} onChange={e => setNewPassword(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') void resetPassword() }} />
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" onClick={() => setResetFor(null)}>Cancel</button>
+              <button className="btn btn-primary" onClick={resetPassword} disabled={newPassword.length < 8}>Set password</button>
             </div>
           </div>
         </div>

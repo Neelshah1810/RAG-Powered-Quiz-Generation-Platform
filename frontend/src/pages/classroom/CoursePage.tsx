@@ -6,10 +6,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { toastApiError, apiErrorMessage } from '@/lib/api'
 import type { Course, StreamItem, Material, Assignment, Enrollment } from '@/lib/types'
 import {
-  ArrowLeft, Upload, Plus, FileText, ClipboardList, Clock, Download, RefreshCw, X, CheckCircle2, AlertCircle, Trash2, BookOpen, Eye
+  ArrowLeft, Upload, Plus, FileText, ClipboardList, Clock, Download, RefreshCw, X, CheckCircle2, AlertCircle, Trash2, BookOpen, Eye, Pencil
 } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
@@ -56,6 +56,7 @@ export default function CoursePage() {
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [people, setPeople] = useState<Enrollment[]>([])
   const [loading, setLoading] = useState(true)
+  const [courseLoadFailed, setCourseLoadFailed] = useState(false)
   const [reindexingIds, setReindexingIds] = useState<Record<string, boolean>>({})
   const [reindexingAll, setReindexingAll] = useState(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -78,6 +79,9 @@ export default function CoursePage() {
   const [assignDue, setAssignDue] = useState('')
   const [assignPoints, setAssignPoints] = useState(100)
   const [assignAllowHandIn, setAssignAllowHandIn] = useState(false)
+  // Assignment being edited in the modal (null = creating).
+  const [editingAssignment, setEditingAssignment] = useState<Assignment | null>(null)
+  const [savingAssignment, setSavingAssignment] = useState(false)
   const [assignAttachments, setAssignAttachments] = useState<{file_url: string; file_name: string; preview_url: string; download_url: string}[]>([])
   const [assignAttachUploading, setAssignAttachUploading] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -110,20 +114,29 @@ export default function CoursePage() {
   useEffect(() => {
     if (!courseId) return
     const load = async () => {
-      try {
-        const [c, s, m, a, p] = await Promise.all([
-          api.get(`/courses/${courseId}`),
-          api.get(`/classroom/${courseId}/stream`),
-          api.get(`/classroom/${courseId}/materials`),
-          api.get(`/classroom/${courseId}/assignments`),
-          api.get(`/courses/${courseId}/enrollments`),
-        ])
-        setCourse(c.data)
-        setStream(Array.isArray(s.data) ? s.data : [])
-        setMaterials(Array.isArray(m.data) ? m.data : [])
-        setAssignments(Array.isArray(a.data) ? a.data : [])
-        setPeople(Array.isArray(p.data) ? p.data : [])
-      } catch { /* ignore */ }
+      // Independent requests: one failing must not blank the others.
+      const [c, s, m, a, p] = await Promise.allSettled([
+        api.get(`/courses/${courseId}`),
+        api.get(`/classroom/${courseId}/stream`),
+        api.get(`/classroom/${courseId}/materials`),
+        api.get(`/classroom/${courseId}/assignments`),
+        api.get(`/courses/${courseId}/enrollments`),
+      ])
+      const list = (r: PromiseSettledResult<any>) =>
+        r.status === 'fulfilled' && Array.isArray(r.value.data) ? r.value.data : []
+      if (c.status === 'fulfilled' && c.value.data?.id) {
+        setCourse(c.value.data)
+        setCourseLoadFailed(false)
+      } else {
+        setCourseLoadFailed(true)
+      }
+      setStream(list(s))
+      setMaterials(list(m))
+      setAssignments(list(a))
+      setPeople(list(p))
+      if ([s, m, a, p].some(r => r.status === 'rejected') && c.status === 'fulfilled') {
+        toast.error('Some parts of this course could not be loaded. Refresh to try again.', { id: 'course-partial' })
+      }
       // Load student personal materials
       await refreshStudentMaterials()
       setLoading(false)
@@ -236,7 +249,7 @@ export default function CoursePage() {
         setSelectedFiles(prev =>
           prev.map((f, idx) => (idx === i ? { ...f, status: 'error' } : f))
         )
-        toast.error(`Failed to upload ${item.file.name}: ${err.response?.data?.detail || 'Error'}`)
+        toast.error(`Failed to upload ${item.file.name}: ${apiErrorMessage(err, 'Error')}`)
       }
     }
 
@@ -259,7 +272,7 @@ export default function CoursePage() {
       await refreshMaterials()
     } catch (err: any) {
       setReindexingAll(false)
-      toast.error(err.response?.data?.detail || 'Re-indexing failed')
+      toastApiError(err, 'Re-indexing failed')
       await refreshMaterials()
     }
   }
@@ -268,34 +281,100 @@ export default function CoursePage() {
     if (!announceText.trim()) return
     try {
       await api.post(`/classroom/${courseId}/announcements`, {
-        course_id: courseId, text: announceText
+        course_id: courseId, text: announceText.trim()
       })
       toast.success('Announcement posted')
       setAnnounceText('')
       setShowAnnounce(false)
       const s = await api.get(`/classroom/${courseId}/stream`)
       setStream(Array.isArray(s.data) ? s.data : [])
-    } catch { toast.error('Failed to post') }
+    } catch (err) { toastApiError(err, 'Failed to post') }
   }
 
-  const createAssignment = async () => {
-    if (!assignTitle.trim()) return
+  const deleteAnnouncement = async (item: StreamItem) => {
+    if (!window.confirm('Delete this announcement?')) return
     try {
-      await api.post(`/classroom/${courseId}/assignments`, {
-        course_id: courseId,
-        title: assignTitle,
-        instructions: assignInstructions,
-        due_at: assignDue || null,
-        max_points: assignPoints,
-        allow_hand_in: assignAllowHandIn,
-        attachment_urls: assignAttachments.map(a => a.file_url),
-      })
-      toast.success('Assignment created')
+      await api.delete(`/classroom/${courseId}/announcements/${item.id}`)
+      setStream(st => st.filter(x => !(x.type === 'announcement' && x.id === item.id)))
+      toast.success('Announcement deleted')
+    } catch (err) { toastApiError(err, 'Could not delete announcement') }
+  }
+
+  const resetAssignmentForm = () => {
+    setEditingAssignment(null)
+    setAssignTitle(''); setAssignInstructions(''); setAssignDue(''); setAssignPoints(100); setAssignAllowHandIn(false); setAssignAttachments([])
+  }
+
+  const openCreateAssignment = () => { resetAssignmentForm(); setShowAssignment(true) }
+
+  const openEditAssignment = (a: Assignment) => {
+    setEditingAssignment(a)
+    setAssignTitle(a.title)
+    setAssignInstructions(a.instructions || '')
+    setAssignDue(a.due_at ? format(new Date(a.due_at), "yyyy-MM-dd'T'HH:mm") : '')
+    setAssignPoints(a.max_points)
+    setAssignAllowHandIn(Boolean(a.allow_hand_in))
+    setAssignAttachments((a.attachment_urls || []).map(url => ({
+      file_url: url, file_name: url.split('/').pop() || 'Attachment', preview_url: '', download_url: '',
+    })))
+    setShowAssignment(true)
+  }
+
+  const reloadAssignments = async () => {
+    const [a, s] = await Promise.allSettled([
+      api.get(`/classroom/${courseId}/assignments`),
+      api.get(`/classroom/${courseId}/stream`),
+    ])
+    if (a.status === 'fulfilled' && Array.isArray(a.value.data)) setAssignments(a.value.data)
+    if (s.status === 'fulfilled' && Array.isArray(s.value.data)) setStream(s.value.data)
+  }
+
+  const saveAssignment = async () => {
+    if (!assignTitle.trim()) return
+    if (!Number.isFinite(assignPoints) || assignPoints < 1 || assignPoints > 1000) {
+      toast.error('Max points must be between 1 and 1000')
+      return
+    }
+    // datetime-local has no timezone: convert the teacher's local time to UTC,
+    // otherwise the deadline shifts by their UTC offset.
+    const dueIso = assignDue ? new Date(assignDue).toISOString() : null
+    const body = {
+      title: assignTitle.trim(),
+      instructions: assignInstructions,
+      max_points: assignPoints,
+      allow_hand_in: assignAllowHandIn,
+      attachment_urls: assignAttachments.map(a => a.file_url),
+    }
+    setSavingAssignment(true)
+    try {
+      if (editingAssignment) {
+        await api.patch(`/classroom/${courseId}/assignments/${editingAssignment.id}`, {
+          ...body,
+          ...(dueIso ? { due_at: dueIso } : { clear_due_date: Boolean(editingAssignment.due_at) }),
+        })
+        toast.success('Assignment updated')
+      } else {
+        await api.post(`/classroom/${courseId}/assignments`, { ...body, due_at: dueIso })
+        toast.success('Assignment created')
+      }
       setShowAssignment(false)
-      setAssignTitle(''); setAssignInstructions(''); setAssignDue(''); setAssignPoints(100); setAssignAllowHandIn(false); setAssignAttachments([])
-      const a = await api.get(`/classroom/${courseId}/assignments`)
-      setAssignments(Array.isArray(a.data) ? a.data : [])
-    } catch { toast.error('Failed to create') }
+      resetAssignmentForm()
+      await reloadAssignments()
+    } catch (err) {
+      toastApiError(err, editingAssignment ? 'Failed to update assignment' : 'Failed to create assignment')
+    } finally {
+      setSavingAssignment(false)
+    }
+  }
+
+  const deleteAssignment = async (a: Assignment) => {
+    if (!window.confirm(`Delete "${a.title}"? All submissions and grades for it will be deleted too. This cannot be undone.`)) return
+    try {
+      await api.delete(`/classroom/${courseId}/assignments/${a.id}`)
+      setAssignments(list => list.filter(x => x.id !== a.id))
+      setStream(st => st.filter(x => !(x.type === 'assignment' && x.id === a.id)))
+      toast.success('Assignment deleted')
+    } catch (err) { toastApiError(err, 'Could not delete assignment') }
   }
 
   const uploadAssignAttachment = async (file: File) => {
@@ -378,7 +457,7 @@ export default function CoursePage() {
         delete next[m.id]
         return next
       })
-      toast.error(err.response?.data?.detail || 'Reindex failed')
+      toastApiError(err, 'Reindex failed')
       await refreshMaterials()
     }
   }
@@ -402,7 +481,7 @@ export default function CoursePage() {
       setStudentUploadTitle('')
       await refreshStudentMaterials()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Upload failed')
+      toastApiError(err, 'Upload failed')
     }
     setStudentUploading(false)
   }
@@ -451,6 +530,19 @@ export default function CoursePage() {
   ).length
 
   if (loading) return <div className="skeleton" style={{ height: 400, borderRadius: 12 }} />
+
+  if (courseLoadFailed || !course) {
+    return (
+      <div className="card flex-center" style={{ padding: 48, flexDirection: 'column', gap: 12, maxWidth: 560, margin: '40px auto' }}>
+        <h3>This course couldn't be opened</h3>
+        <p className="text-muted" style={{ textAlign: 'center' }}>It may not exist, you may not be enrolled, or the server is unreachable.</p>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn btn-secondary" onClick={() => navigate('/classroom')}>Back to Classroom</button>
+          <button className="btn btn-primary" onClick={() => window.location.reload()}>Retry</button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div>
@@ -519,7 +611,18 @@ export default function CoursePage() {
                     {item.created_at ? format(new Date(item.created_at), 'MMM d, h:mm a') : ''}
                   </span>
                 </div>
-                {item.type === 'announcement' && <p style={{ marginTop: 6 }}>{item.text}</p>}
+                {item.type === 'announcement' && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 6 }}>
+                    <p style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{item.text}</p>
+                    {isTeacher && (
+                      <button className="btn btn-ghost btn-icon" title="Delete announcement"
+                        style={{ color: 'var(--color-danger)', width: 30, height: 30, padding: 0 }}
+                        onClick={() => void deleteAnnouncement(item)}>
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                )}
                 {item.type === 'material' && (
                   <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
                     <FileText size={16} color="var(--color-primary)" />
@@ -550,7 +653,7 @@ export default function CoursePage() {
         <div style={{ maxWidth: 780, margin: '0 auto' }}>
           {isTeacher && (
             <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-              <button className="btn btn-primary" onClick={() => setShowAssignment(true)}>
+              <button className="btn btn-primary" onClick={openCreateAssignment}>
                 <Plus size={16} /> Assignment
               </button>
               <button className="btn btn-secondary" onClick={() => setShowUpload(true)}>
@@ -584,13 +687,22 @@ export default function CoursePage() {
                   <div>
                     <div className="font-medium">{a.title}</div>
                     <div className="text-muted text-small">
-                      {a.due_at ? `Due ${format(new Date(a.due_at), 'MMM d')}` : 'No due date'} · {a.max_points} pts
+                      {a.due_at ? `Due ${format(new Date(a.due_at), 'MMM d, h:mm a')}` : 'No due date'} · {a.max_points} pts
                       {a.allow_hand_in && <span className="badge badge-blue" style={{ marginLeft: 8, fontSize: 11 }}>Hand-in</span>}
                     </div>
                   </div>
                 </div>
                 {isTeacher && (
-                  <span className="badge badge-blue">{a.submission_count || 0} submitted</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }} onClick={e => e.stopPropagation()}>
+                    <span className="badge badge-blue">{a.submission_count || 0} submitted</span>
+                    <button className="btn btn-ghost btn-icon" title="Edit assignment" onClick={() => openEditAssignment(a)}>
+                      <Pencil size={15} />
+                    </button>
+                    <button className="btn btn-ghost btn-icon" title="Delete assignment" style={{ color: 'var(--color-danger)' }}
+                      onClick={() => void deleteAssignment(a)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 )}
               </div>
               {/* Attachment list */}
@@ -948,7 +1060,7 @@ export default function CoursePage() {
         <div className="modal-overlay" onClick={() => setShowAssignment(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Create Assignment</h3>
+              <h3>{editingAssignment ? 'Edit Assignment' : 'Create Assignment'}</h3>
               <button className="btn btn-ghost btn-icon" onClick={() => setShowAssignment(false)}>✕</button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -969,7 +1081,7 @@ export default function CoursePage() {
                 </div>
                 <div className="input-group">
                   <label className="input-label">Max Points</label>
-                  <input className="input" type="number" value={assignPoints} onChange={e => setAssignPoints(Number(e.target.value))} />
+                  <input className="input" type="number" min={1} max={1000} value={Number.isFinite(assignPoints) ? assignPoints : ''} onChange={e => setAssignPoints(e.target.value === '' ? NaN : Number(e.target.value))} />
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12 }}>
@@ -1032,10 +1144,12 @@ export default function CoursePage() {
                         <span style={{ flex: 1, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {att.file_name}
                         </span>
-                        <button className="btn btn-ghost btn-icon" title="Preview"
-                          onClick={() => { setPreviewUrl(att.preview_url); setPreviewFileName(att.file_name) }}>
-                          <Eye size={14} />
-                        </button>
+                        {att.preview_url && (
+                          <button className="btn btn-ghost btn-icon" title="Preview"
+                            onClick={() => { setPreviewUrl(att.preview_url); setPreviewFileName(att.file_name) }}>
+                            <Eye size={14} />
+                          </button>
+                        )}
                         <button className="btn btn-ghost btn-icon" title="Remove"
                           onClick={() => setAssignAttachments(prev => prev.filter((_, j) => j !== i))}
                           style={{ color: 'var(--color-danger)' }}>
@@ -1049,8 +1163,8 @@ export default function CoursePage() {
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setShowAssignment(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={createAssignment} disabled={!assignTitle || assignAttachUploading}>
-                Create
+              <button className="btn btn-primary" onClick={saveAssignment} disabled={!assignTitle.trim() || assignAttachUploading || savingAssignment}>
+                {savingAssignment ? 'Saving…' : editingAssignment ? 'Save changes' : 'Create'}
               </button>
 
             </div>
