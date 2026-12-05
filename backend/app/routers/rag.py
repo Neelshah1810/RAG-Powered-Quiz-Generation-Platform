@@ -50,7 +50,7 @@ from app.models.rag import (
 from app.services import authz, notice_service
 from app.services.rag import export, generation, retrieval, style_profile, verification
 from app.services.rag.embeddings import provider_description
-from app.services.rag.llm import LLMError
+from app.services.rag.llm import LLMError, last_call_info
 
 logger = logging.getLogger(__name__)
 # Handlers run in the thread pool so blocking DB calls never stall the event loop.
@@ -493,6 +493,10 @@ async def reindex_document(
 
     document = rows[0]
     authz.assert_course_staff(document["course_id"], current_user)
+    if document.get("source_type") == "student_personal":
+        # A student's private upload is not course material; staff must not
+        # re-index it (and re-indexing without its owner made it course-wide).
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
 
     # Flip to processing immediately so the Classwork badge updates before
     # the background task has even started.
@@ -534,6 +538,9 @@ async def reindex_all_course_documents(
         supabase.table("content_documents")
         .select("id, file_url, file_name, source_type, exam_type, year")
         .eq("course_id", course_id)
+        # Students' private uploads are theirs, not course material — and
+        # re-indexing them here dropped their owner, exposing them course-wide.
+        .neq("source_type", "student_personal")
         .execute()
         .data or []
     )
@@ -545,7 +552,7 @@ async def reindex_all_course_documents(
 
     supabase.table("content_documents").update(
         {"status": "processing", "error_message": None}
-    ).eq("course_id", course_id).execute()
+    ).in_("id", [d["id"] for d in docs]).execute()
 
     for doc in docs:
         background_tasks.add_task(
@@ -664,6 +671,7 @@ async def generate(
         questions = await generation.generate_questions(
             data, content_chunks, profile, exemplars
         )
+        _record_model_used(set_id)
         if not questions:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -843,6 +851,7 @@ async def generate_student_quiz(
     try:
         # 3. Generate.
         questions = await generation.generate_questions(req, content_chunks, None, [])
+        _record_model_used(set_id)
         if not questions:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1748,6 +1757,31 @@ async def create_manual_paper_set(
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+def _record_model_used(set_id: str) -> None:
+    """
+    Store which model actually wrote the questions (the LLM layer may have
+    retried or fallen back), so a weak set can be traced to its cause. Best
+    effort: provenance must never fail a generation.
+    """
+    info = last_call_info()
+    if not info or not info.model:
+        return
+    try:
+        supabase = get_supabase_admin()
+        rows = supabase.table("generated_sets").select("generation_config").eq("id", set_id).limit(1).execute().data or []
+        config = dict((rows[0].get("generation_config") if rows else None) or {})
+        config.update({
+            "model": info.model,
+            "requested_model": info.requested_model,
+            "llm_attempts": info.attempts,
+            "llm_fallback_used": info.fallback_used,
+            "llm_latency_ms": info.latency_ms,
+        })
+        supabase.table("generated_sets").update({"generation_config": config}).eq("id", set_id).execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not record model provenance for set %s: %s", set_id, exc)
 
 
 def _assert_editable(generated_set: dict) -> None:

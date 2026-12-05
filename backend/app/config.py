@@ -42,8 +42,17 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_VERIFY_MODEL: str = "openai/gpt-oss-20b"
     
-    GROQ_TIMEOUT_SECONDS: float = 120.0
-    GROQ_MAX_RETRIES: int = 2
+    GROQ_TIMEOUT_SECONDS: float = 90.0     # one HTTP call
+    GROQ_MAX_RETRIES: int = 2              # retries per model before falling back
+    # Comma-separated, quality-ordered fallbacks tried after GROQ_MODEL.
+    # Empty = built-in default (gpt-oss-120b, llama-3.3-70b, gpt-oss-20b, llama-3.1-8b).
+    GROQ_FALLBACK_MODELS: str = ""
+    # gpt-oss reasoning depth: low | medium | high. Medium balances quality and latency.
+    GROQ_REASONING_EFFORT: str = "medium"
+    # Hard ceiling for one logical LLM call including every retry and fallback.
+    LLM_TOTAL_TIMEOUT_SECONDS: float = 150.0
+    # Upper bound when a truncated reply is retried with a bigger budget.
+    LLM_MAX_OUTPUT_TOKENS: int = 32000
 
     # ── Embeddings ──────────────────────────────────────────────────────────
     # "local" — sentence-transformers, runs offline, no API key. Needs the MSVC

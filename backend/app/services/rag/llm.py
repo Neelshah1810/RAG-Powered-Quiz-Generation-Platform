@@ -1,26 +1,44 @@
 """
-Academix AI — LLM provider wrapper (Groq).
+Academix AI — LLM provider wrapper (Groq), built to not fail.
 
-PRD §7 asks for Groq "abstracted via an internal LLMProvider interface", so
-that swapping or benchmarking another provider is a change in one file rather
-than three. Generation, verification and PYQ metadata extraction all go
-through here.
+Every RAG feature (generation, verification, PYQ extraction, intent routing,
+tutor, mind maps) calls the model through this module, so reliability lives
+here once:
 
-The important capability this centralises is **strict structured output**.
-`openai/gpt-oss-120b` on Groq supports `response_format={"type": "json_schema",
-"json_schema": {..., "strict": True}}`, which means the model is constrained to
-emit JSON matching our schema. That removes an entire class of failure the
-earlier implementation tried to paper over with regex scraping of the reply.
-`json_object` mode (schema-free) and plain text remain available for models or
-tasks that do not need the guarantee.
+* **Typed error handling.** Errors are classified by the SDK's exception
+  types / HTTP status, not by substring-matching the message (the previous
+  version treated any message containing "500" or "connection" as transient).
+* **Retries with backoff + jitter**, honouring the provider's `Retry-After`.
+* **A quality-ordered fallback chain** (configurable via GROQ_FALLBACK_MODELS):
+  strongest models first, the small fast model only as a last resort. The old
+  chain tried the *weakest* model first and walked through nine models,
+  several long decommissioned.
+* **A circuit breaker per model**: a model that is missing (404) or rate-limited
+  for a long time is skipped for a while instead of being retried on every call.
+* **An overall deadline** per logical call, so a request can never hang for
+  minutes walking the chain.
+* **Output checks**: empty replies and replies truncated by the token limit are
+  retried (with more room), and `complete_json` re-asks the model with the
+  parse/validation error before falling back — a malformed reply no longer
+  fails the user's request.
+* **Strict structured output** where the model supports it (gpt-oss, Llama 4,
+  Kimi K2); other models get JSON mode with the schema embedded in the prompt,
+  instead of a request that is guaranteed to be rejected first.
+
+`last_call_info()` reports which model actually answered, how many attempts it
+took and whether a fallback was used, so callers can record provenance.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
-from typing import Any
+import random
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
 
 from app.config import get_settings
 from app.utils.concurrency import on_loop_exit
@@ -29,36 +47,25 @@ logger = logging.getLogger(__name__)
 
 
 class LLMError(RuntimeError):
-    """Raised when the model cannot produce a usable response."""
+    """Raised when no model in the chain could produce a usable response."""
 
 
-# Errors worth another attempt: transient capacity, rate limits, gateway blips.
-_RETRYABLE_MARKERS = (
-    "rate limit",
-    "rate_limit",
-    "429",
-    "500",
-    "502",
-    "503",
-    "504",
-    "timeout",
-    "timed out",
-    "overloaded",
-    "temporarily unavailable",
-    "connection",
-)
+class _Retryable(Exception):
+    """Internal: this attempt failed but the same model may succeed if retried."""
+
+    def __init__(self, reason: str, wait: float | None = None):
+        super().__init__(reason)
+        self.wait = wait
 
 
-def _is_retryable(exc: Exception) -> bool:
-    message = str(exc).lower()
-    return any(marker in message for marker in _RETRYABLE_MARKERS)
+class _NextModel(Exception):
+    """Internal: give up on this model and move down the fallback chain."""
 
 
-# One async client per event loop. An httpx AsyncClient is bound to the loop it
-# first ran on, and requests/background jobs now run on private loops in worker
-# threads (app/utils/concurrency.py), so a single global client would fail with
-# "attached to a different loop". Private-loop clients are closed when their
-# loop finishes (see `_close_loop_client`).
+# ─────────────────────────────────────────────────────────────────────────────
+# Clients (one per event loop — see app/utils/concurrency.py)
+# ─────────────────────────────────────────────────────────────────────────────
+
 _clients: dict = {}
 
 
@@ -75,7 +82,7 @@ def get_client():
         client = AsyncGroq(
             api_key=settings.GROQ_API_KEY,
             timeout=settings.GROQ_TIMEOUT_SECONDS,
-            max_retries=0,  # retries are handled below so we can log them
+            max_retries=0,  # retries are handled here so they are logged and bounded
         )
         _clients[loop] = client
     return client
@@ -88,22 +95,313 @@ async def _close_loop_client() -> None:
         await client.close()
 
 
-GROQ_FALLBACK_MODELS = [
-    "llama-3.1-8b-instant",
-    "llama-3.3-70b-versatile",
-    "llama-3.1-70b-versatile",
-    "llama3-70b-8192",
-    "llama3-8b-8192",
-    "mixtral-8x7b-32768",
-    "gemma2-9b-it",
-    "openai/gpt-oss-20b",
+# ─────────────────────────────────────────────────────────────────────────────
+# Model chain, capabilities and circuit breaker
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Quality-ordered. The primary model (GROQ_MODEL) always goes first; the small
+# 8B model is the last resort, used only so the feature degrades instead of
+# failing outright.
+DEFAULT_FALLBACK_MODELS = (
     "openai/gpt-oss-120b",
-]
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+)
+
+# Model families that support `response_format: json_schema` with strict=True.
+_STRICT_SCHEMA_PREFIXES = ("openai/gpt-oss", "meta-llama/llama-4", "moonshotai/kimi-k2")
+# Reasoning models: accept `reasoning_effort`, and spend output tokens thinking.
+_REASONING_PREFIXES = ("openai/gpt-oss",)
+
+# model -> monotonic time until which it is skipped
+_model_cooldown: dict[str, float] = {}
+_MISSING_MODEL_COOLDOWN = 3600.0  # a 404 model won't appear in the next hour
+_MAX_INLINE_RATE_LIMIT_WAIT = 8.0  # longer Retry-After -> fall back instead of waiting
 
 
-def _is_model_not_found_error(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return any(marker in msg for marker in ("model_not_found", "does not exist", "not have access to it", "invalid_request_error", "404"))
+def supports_strict_schema(model: str) -> bool:
+    return model.startswith(_STRICT_SCHEMA_PREFIXES)
+
+
+def is_reasoning_model(model: str) -> bool:
+    return model.startswith(_REASONING_PREFIXES)
+
+
+def model_chain(primary: Optional[str] = None) -> list[str]:
+    """Primary model first, then configured fallbacks, de-duplicated, skipping cooled-down models."""
+    settings = get_settings()
+    configured = [m.strip() for m in (settings.GROQ_FALLBACK_MODELS or "").split(",") if m.strip()]
+    fallbacks = configured or list(DEFAULT_FALLBACK_MODELS)
+    chain: list[str] = []
+    for model in [primary or settings.GROQ_MODEL, *fallbacks]:
+        if model and model not in chain:
+            chain.append(model)
+    now = time.monotonic()
+    available = [m for m in chain if _model_cooldown.get(m, 0) <= now]
+    # If everything is cooling down, try anyway rather than refuse to answer.
+    return available or chain
+
+
+def _cool_down(model: str, seconds: float, why: str) -> None:
+    _model_cooldown[model] = time.monotonic() + seconds
+    logger.warning("LLM model %s paused for %.0fs: %s", model, seconds, why)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Call provenance
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class CallInfo:
+    model: Optional[str] = None
+    requested_model: Optional[str] = None
+    attempts: int = 0
+    fallback_used: bool = False
+    latency_ms: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+_last_call: contextvars.ContextVar[Optional[CallInfo]] = contextvars.ContextVar("llm_last_call", default=None)
+
+
+def last_call_info() -> Optional[CallInfo]:
+    """Details of the most recent LLM call in this context (model used, attempts, fallback)."""
+    return _last_call.get()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Error classification
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _retry_after(exc: Exception) -> float | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    for key in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
+        value = headers.get(key) if hasattr(headers, "get") else None
+        if not value:
+            continue
+        text = str(value).strip().lower()
+        try:
+            if text.endswith("ms"):
+                return float(text[:-2]) / 1000
+            if text.endswith("s"):
+                text = text[:-1]
+            return float(text)
+        except ValueError:
+            continue
+    return None
+
+
+def _classify(exc: Exception, model: str) -> Exception:
+    """Map a provider exception to _Retryable / _NextModel / LLMError (fatal)."""
+    import groq
+
+    message = str(exc)
+    lowered = message.lower()
+
+    if isinstance(exc, (groq.AuthenticationError, groq.PermissionDeniedError)):
+        # Bad/expired key or no access: no other model will fix this.
+        return LLMError(f"Groq rejected the API key or permissions: {message[:200]}")
+
+    if isinstance(exc, groq.NotFoundError) or "model_not_found" in lowered or "decommissioned" in lowered:
+        _cool_down(model, _MISSING_MODEL_COOLDOWN, "model not found / decommissioned")
+        return _NextModel(f"{model} unavailable")
+
+    if isinstance(exc, groq.RateLimitError):
+        wait = _retry_after(exc)
+        if wait is not None and wait > _MAX_INLINE_RATE_LIMIT_WAIT:
+            _cool_down(model, min(wait, 600), "rate limited")
+            return _NextModel(f"{model} rate limited for {wait:.0f}s")
+        return _Retryable("rate limited", wait)
+
+    if isinstance(exc, (groq.APITimeoutError, groq.APIConnectionError, groq.InternalServerError)):
+        return _Retryable(type(exc).__name__)
+
+    if isinstance(exc, groq.APIStatusError):
+        status = getattr(exc, "status_code", 0) or 0
+        if status >= 500 or status in (408, 409, 425):
+            return _Retryable(f"HTTP {status}")
+        if status == 413 or "context length" in lowered or "too many tokens" in lowered or "context_length" in lowered:
+            # Prompt too large for this model; a fallback with a bigger window may cope.
+            return _NextModel(f"{model}: prompt too large")
+        if "json_validate_failed" in lowered or "failed to validate json" in lowered or "failed to generate json" in lowered:
+            # Groq checks strict-schema output server-side; a fresh sample usually passes.
+            return _Retryable("output failed JSON validation")
+        if "response_format" in lowered or "json_schema" in lowered:
+            return _NextModel(f"{model}: response_format unsupported")
+        return _NextModel(f"{model}: HTTP {status}: {message[:160]}")
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return _Retryable("timeout")
+
+    return _NextModel(f"{model}: {type(exc).__name__}: {message[:160]}")
+
+
+def _backoff(attempt: int, hinted: float | None) -> float:
+    if hinted is not None and hinted >= 0:
+        return min(hinted, _MAX_INLINE_RATE_LIMIT_WAIT) + random.uniform(0, 0.25)
+    return min(0.6 * (2 ** (attempt - 1)), 6.0) + random.uniform(0, 0.4)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Core call loop
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _schema_instruction(json_schema: dict[str, Any]) -> str:
+    return (
+        "\n\nReturn ONLY one JSON object (no prose, no markdown fences) that "
+        "conforms exactly to this JSON Schema:\n" + json.dumps(json_schema, separators=(",", ":"))
+    )
+
+
+async def _run(
+    *,
+    system: str,
+    user: str,
+    model: Optional[str],
+    temperature: float,
+    max_tokens: int,
+    mode: str,  # "text" | "json"
+    json_schema: Optional[dict[str, Any]] = None,
+    schema_name: str = "response",
+    reasoning_effort: Optional[str] = None,
+    accept: Optional[Callable[[str], Any]] = None,
+) -> tuple[str, Any]:
+    """
+    Walk the model chain until one returns acceptable content.
+
+    `accept(content)` may raise ValueError to reject a reply (e.g. invalid JSON
+    or failed validation); the model is then re-asked once with the error
+    before the chain moves on. Returns (raw_content, accepted_value).
+    """
+    settings = get_settings()
+    client = get_client()
+    requested = model or settings.GROQ_MODEL
+    chain = model_chain(requested)
+    deadline = time.monotonic() + settings.LLM_TOTAL_TIMEOUT_SECONDS
+    max_attempts = max(1, settings.GROQ_MAX_RETRIES + 1)
+    info = CallInfo(requested_model=requested)
+    started = time.monotonic()
+    _last_call.set(info)
+
+    for index, target in enumerate(chain):
+        strict = mode == "json" and json_schema is not None and supports_strict_schema(target)
+        sys_prompt = system
+        if mode == "json" and json_schema is not None and not strict:
+            sys_prompt = system + _schema_instruction(json_schema)
+        elif mode == "json" and "json" not in (system + user).lower():
+            sys_prompt = system + "\n\nRespond with a JSON object."  # JSON mode requires the word
+
+        tokens = max_tokens
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user},
+        ]
+        repaired = False
+        attempt = 0
+
+        while attempt < max_attempts:
+            attempt += 1
+            info.attempts += 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 1:
+                info.errors.append("deadline reached")
+                break
+
+            kwargs: dict[str, Any] = {
+                "model": target,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": tokens,
+                "timeout": min(settings.GROQ_TIMEOUT_SECONDS, remaining),
+            }
+            if mode == "json":
+                kwargs["response_format"] = (
+                    {"type": "json_schema", "json_schema": {"name": schema_name, "strict": True, "schema": json_schema}}
+                    if strict
+                    else {"type": "json_object"}
+                )
+            if is_reasoning_model(target):
+                kwargs["reasoning_effort"] = reasoning_effort or settings.GROQ_REASONING_EFFORT
+
+            content = ""
+            try:
+                response = await client.chat.completions.create(**kwargs)
+                choice = response.choices[0]
+                content = (choice.message.content or "").strip()
+                finish = getattr(choice, "finish_reason", None)
+
+                if finish == "length":
+                    # Truncated (reasoning models spend output tokens thinking).
+                    if tokens < settings.LLM_MAX_OUTPUT_TOKENS:
+                        tokens = min(int(tokens * 1.6) + 512, settings.LLM_MAX_OUTPUT_TOKENS)
+                        raise _Retryable(f"output truncated; retrying with max_tokens={tokens}", 0)
+                    raise _NextModel(f"{target}: output truncated at the token limit")
+                if not content:
+                    raise _Retryable("empty response", 0)
+
+                accepted = accept(content) if accept else content
+                info.model = target
+                info.fallback_used = index > 0
+                info.latency_ms = int((time.monotonic() - started) * 1000)
+                if info.fallback_used or info.attempts > 1:
+                    logger.warning(
+                        "LLM answered by %s after %d attempt(s) (requested %s; errors: %s)",
+                        target, info.attempts, requested, "; ".join(info.errors[-4:]),
+                    )
+                return content, accepted
+
+            except ValueError as invalid:
+                # Reply arrived but was unusable (bad JSON / failed validation).
+                info.errors.append(f"{target}: invalid output: {str(invalid)[:120]}")
+                if not repaired:
+                    repaired = True
+                    messages = messages[:2] + [
+                        {"role": "assistant", "content": content[:6000]},
+                        {"role": "user", "content": (
+                            "Your previous reply could not be used: "
+                            f"{str(invalid)[:300]}. Reply again with corrected, complete JSON only."
+                        )},
+                    ]
+                    attempt -= 1  # the repair turn doesn't consume a retry
+                    continue
+                break  # still invalid after a repair turn -> next model
+            except (_Retryable, _NextModel, LLMError) as handled:
+                outcome = handled
+            except Exception as exc:  # noqa: BLE001 — the SDK raises many types
+                outcome = _classify(exc, target)
+
+            if isinstance(outcome, LLMError):
+                info.errors.append(str(outcome))
+                info.latency_ms = int((time.monotonic() - started) * 1000)
+                raise outcome
+            info.errors.append(f"{target}: {outcome}")
+            if isinstance(outcome, _NextModel):
+                break
+            if attempt < max_attempts:
+                wait = _backoff(attempt, outcome.wait)
+                if time.monotonic() + wait >= deadline:
+                    break
+                logger.info("LLM %s attempt %d failed (%s); retrying in %.1fs", target, attempt, outcome, wait)
+                await asyncio.sleep(wait)
+
+        if time.monotonic() >= deadline:
+            break
+
+    info.latency_ms = int((time.monotonic() - started) * 1000)
+    raise LLMError(
+        f"All LLM attempts failed after {info.attempts} tries across {len(chain)} model(s): "
+        + "; ".join(info.errors[-5:])
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Public API (unchanged signatures)
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 async def complete_text(
@@ -113,55 +411,20 @@ async def complete_text(
     model: str | None = None,
     temperature: float = 0.4,
     max_tokens: int = 2048,
+    reasoning_effort: str | None = None,
 ) -> str:
-    """
-    Plain-text chat completion (no JSON mode) with automatic fallback for deprecated/missing models.
-    """
+    """Plain-text chat completion with retries and model fallback."""
     settings = get_settings()
-    requested_model = model or settings.GROQ_VERIFY_MODEL or settings.GROQ_MODEL
-    client = get_client()
-
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-
-    candidate_models = [requested_model] + [m for m in GROQ_FALLBACK_MODELS if m != requested_model]
-    last_error: Exception | None = None
-
-    for target_model in candidate_models:
-        attempts = max(1, settings.GROQ_MAX_RETRIES + 1)
-        for attempt in range(1, attempts + 1):
-            try:
-                response = await client.chat.completions.create(
-                    model=target_model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
-                content = (response.choices[0].message.content or "").strip()
-                if not content:
-                    raise LLMError("Model returned an empty response")
-                return content
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                if _is_model_not_found_error(exc):
-                    logger.warning("Model %s unavailable on Groq: %s — trying fallback model.", target_model, exc)
-                    break  # Break inner attempt loop to try next model candidate
-                if attempt < attempts and _is_retryable(exc):
-                    backoff = 1.5 * attempt
-                    logger.warning(
-                        "Groq text call failed (attempt %d/%d): %s — retrying in %.1fs",
-                        attempt,
-                        attempts,
-                        str(exc)[:200],
-                        backoff,
-                    )
-                    await asyncio.sleep(backoff)
-                    continue
-                break
-
-    raise LLMError(f"Groq text request to {requested_model} failed: {last_error}") from last_error
+    content, _ = await _run(
+        system=system,
+        user=user,
+        model=model or settings.GROQ_VERIFY_MODEL or settings.GROQ_MODEL,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        mode="text",
+        reasoning_effort=reasoning_effort,
+    )
+    return content
 
 
 async def complete(
@@ -173,93 +436,27 @@ async def complete(
     max_tokens: int = 8192,
     json_schema: dict[str, Any] | None = None,
     schema_name: str = "response",
+    reasoning_effort: str | None = None,
 ) -> str:
     """
-    Run one chat completion and return the raw message content.
+    One JSON-mode completion; returns the raw content (guaranteed to parse as JSON).
 
-    Pass `json_schema` to constrain the model to that exact JSON shape. If the
-    model rejects strict schema mode, this degrades to schema-free JSON mode
-    once rather than failing the request outright.
+    With `json_schema`, models that support strict structured output are
+    constrained to it; others are instructed with the schema.
     """
-    settings = get_settings()
-    requested_model = model or settings.GROQ_MODEL
-    client = get_client()
-
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-
-    candidate_models = [requested_model] + [m for m in GROQ_FALLBACK_MODELS if m != requested_model]
-    last_error: Exception | None = None
-
-    for target_model in candidate_models:
-        if json_schema is not None:
-            response_format: dict[str, Any] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": schema_name,
-                    "strict": True,
-                    "schema": json_schema,
-                },
-            }
-        else:
-            response_format = {"type": "json_object"}
-
-        attempts = max(1, settings.GROQ_MAX_RETRIES + 1)
-        schema_downgraded = False
-
-        for attempt in range(1, attempts + 1):
-            try:
-                response = await client.chat.completions.create(
-                    model=target_model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    response_format=response_format,
-                )
-                content = (response.choices[0].message.content or "").strip()
-                if not content:
-                    raise LLMError("Model returned an empty response")
-                return content
-
-            except Exception as exc:  # noqa: BLE001 — provider raises many types
-                last_error = exc
-                message = str(exc)
-
-                if _is_model_not_found_error(exc):
-                    logger.warning("Model %s unavailable on Groq (%s) — trying fallback model.", target_model, message[:160])
-                    break
-
-                if (
-                    not schema_downgraded
-                    and json_schema is not None
-                    and ("json_schema" in message or "response_format" in message)
-                ):
-                    logger.warning(
-                        "Model %s rejected strict json_schema (%s); retrying in schema-free JSON mode.",
-                        target_model,
-                        message[:160],
-                    )
-                    response_format = {"type": "json_object"}
-                    schema_downgraded = True
-                    continue
-
-                if attempt < attempts and _is_retryable(exc):
-                    backoff = 1.5 * attempt
-                    logger.warning(
-                        "Groq call failed (attempt %d/%d): %s — retrying in %.1fs",
-                        attempt,
-                        attempts,
-                        message[:200],
-                        backoff,
-                    )
-                    await asyncio.sleep(backoff)
-                    continue
-
-                break
-
-    raise LLMError(f"Groq request to {requested_model} failed: {last_error}") from last_error
+    content, _ = await _run(
+        system=system,
+        user=user,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        mode="json",
+        json_schema=json_schema,
+        schema_name=schema_name,
+        reasoning_effort=reasoning_effort,
+        accept=_parse_json_or_raise,
+    )
+    return content
 
 
 async def complete_json(
@@ -271,37 +468,49 @@ async def complete_json(
     max_tokens: int = 8192,
     json_schema: dict[str, Any] | None = None,
     schema_name: str = "response",
+    reasoning_effort: str | None = None,
+    validate: Callable[[Any], Any] | None = None,
 ) -> Any:
     """
-    Like `complete`, but parses the reply as JSON.
+    Like `complete`, but returns parsed JSON.
 
-    With strict schema mode the reply is already valid JSON. The salvage step
-    below only matters on the schema-free fallback path, where a model may wrap
-    its JSON in prose or a ``` fence.
+    `validate(parsed)` may raise ValueError (e.g. "returned 3 questions, need 10")
+    to make the model try again with that feedback before falling back; its
+    return value (if not None) replaces the parsed object.
     """
     if json_schema is None:
-        logger.warning("complete_json called without a schema. The model's reply may be arbitrary.")
+        logger.debug("complete_json called without a schema; the reply shape is unconstrained.")
 
-    raw = await complete(
+    def accept(content: str) -> Any:
+        parsed = _parse_json_or_raise(content)
+        if validate is not None:
+            result = validate(parsed)
+            return parsed if result is None else result
+        return parsed
+
+    _, value = await _run(
         system=system,
         user=user,
         model=model,
         temperature=temperature,
         max_tokens=max_tokens,
+        mode="json",
         json_schema=json_schema,
         schema_name=schema_name,
+        reasoning_effort=reasoning_effort,
+        accept=accept,
     )
+    return value
 
+
+def _parse_json_or_raise(raw: str) -> Any:
     try:
         return json.loads(raw)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
         salvaged = _salvage_json(raw)
         if salvaged is not None:
-            logger.warning("Recovered malformed JSON from %s", model or "model")
             return salvaged
-        raise LLMError(
-            f"Model reply was not valid JSON. First 400 chars: {raw[:400]}"
-        ) from None
+        raise ValueError(f"reply was not valid JSON ({exc.msg} at char {exc.pos})") from None
 
 
 def _salvage_json(raw: str) -> Any | None:
