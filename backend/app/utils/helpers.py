@@ -52,3 +52,22 @@ def parse_comma_separated(text: Optional[str]) -> list[str]:
     if not text:
         return []
     return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def format_local_datetime(value) -> str:
+    """
+    A UTC datetime rendered in the institute's timezone for notices and
+    emails, e.g. "10 Dec 2026 at 11:59 PM IST". The API stores UTC.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.config import get_settings
+
+    if not isinstance(value, datetime):
+        value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    try:
+        local = value.astimezone(ZoneInfo(get_settings().INSTITUTE_TIMEZONE))
+    except Exception:
+        local = value
+    return local.strftime("%d %b %Y at %I:%M %p ") + (local.tzname() or "UTC")

@@ -16,16 +16,21 @@ export default function StudentDashboard() {
   const [courses, setCourses] = useState<Course[]>([])
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [loading, setLoading] = useState(true)
+  const [upcomingCount, setUpcomingCount] = useState(0)
 
   useEffect(() => {
     const load = async () => {
       try {
-        const [c, e] = await Promise.all([
+        const [c, e] = await Promise.allSettled([
           api.get('/courses/'),
           api.get('/scheduler/events', { params: { start_date: new Date().toISOString() } }),
         ])
-        setCourses(Array.isArray(c.data) ? c.data : [])
-        setEvents(Array.isArray(e.data) ? e.data.slice(0, 5) : [])
+        if (c.status === 'fulfilled') setCourses(Array.isArray(c.value.data) ? c.value.data : [])
+        if (e.status === 'fulfilled') {
+          const all = Array.isArray(e.value.data) ? e.value.data : []
+          setUpcomingCount(all.length)  // the card shows the real total…
+          setEvents(all.slice(0, 5))    // …the list just the next five
+        }
       } catch { /* ignore */ }
       setLoading(false)
     }
@@ -83,7 +88,7 @@ export default function StudentDashboard() {
           <Calendar size={28} color="#DB4437" style={{ marginBottom: 12 }} />
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Upcoming Events</h3>
           <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>
-            {events.length}
+            {upcomingCount}
           </p>
           <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => navigate('/scheduler')}>
             View Calendar

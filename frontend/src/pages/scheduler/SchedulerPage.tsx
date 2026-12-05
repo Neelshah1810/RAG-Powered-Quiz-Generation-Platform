@@ -2,14 +2,14 @@
 // Academix AI — Scheduler Page
 // Google Calendar-style month grid with color-coded events
 // ============================================================
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
 import type { CalendarEvent, User } from '@/lib/types'
-import { ChevronLeft, ChevronRight, Plus, X, Trash2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Loader2 } from 'lucide-react'
 import {
   format, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
-  eachDayOfInterval, isSameMonth, isToday, isSameDay,
+  eachDayOfInterval, isSameMonth, isToday, startOfDay, endOfDay,
   addMonths, subMonths,
 } from 'date-fns'
 import toast from 'react-hot-toast'
@@ -30,7 +30,11 @@ export default function SchedulerPage() {
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null)
   const [showCreate, setShowCreate] = useState(false)
+  // Event being edited in the modal (null = creating a new one).
+  const [editing, setEditing] = useState<CalendarEvent | null>(null)
+  const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
 
   // Form state
   const [formTitle, setFormTitle] = useState('')
@@ -39,31 +43,65 @@ export default function SchedulerPage() {
   const [formEnd, setFormEnd] = useState('')
   const [formDate, setFormDate] = useState('') // Date-only for holidays
   const [formDesc, setFormDesc] = useState('')
+  const [formLocation, setFormLocation] = useState('')
   const [formCourseId, setFormCourseId] = useState('')
   const [formPersonId, setFormPersonId] = useState('')
   const [formSemester, setFormSemester] = useState('everyone')
   const [courses, setCourses] = useState<any[]>([])
   const [staffList, setStaffList] = useState<User[]>([])
 
+  // Courses an event can be attached to: the ones you teach (admins: all).
+  // Students cannot post course events, so they get none.
+  const postableCourses = user?.role === 'admin'
+    ? courses
+    : user?.role === 'teacher' ? courses.filter(c => c.my_role === 'teacher') : []
+
   useEffect(() => {
-    loadEvents()
     api.get('/courses/').then(r => setCourses(Array.isArray(r.data) ? r.data : [])).catch(() => {})
     api.get('/users/staff').then(r => setStaffList(Array.isArray(r.data) ? r.data : [])).catch(() => {})
-  }, [currentMonth])
+  }, [])
 
-  const loadEvents = async () => {
+  const loadEvents = useCallback(async () => {
     setLoading(true)
     try {
-      const start = startOfMonth(currentMonth).toISOString()
-      const end = endOfMonth(currentMonth).toISOString()
+      // Fetch the whole visible grid (it includes days of the adjacent months).
+      const start = startOfWeek(startOfMonth(currentMonth), { weekStartsOn: 0 }).toISOString()
+      const end = endOfWeek(endOfMonth(currentMonth), { weekStartsOn: 0 }).toISOString()
       const { data } = await api.get('/scheduler/events', { params: { start_date: start, end_date: end } })
       setEvents(Array.isArray(data) ? data : [])
-    } catch { /* ignore */ }
+      setLoadError(false)
+    } catch (err) {
+      setLoadError(true)
+      toastApiError(err, 'Could not load events')
+    }
     setLoading(false)
+  }, [currentMonth])
+
+  useEffect(() => { void loadEvents() }, [loadEvents])
+
+  const toLocalInput = (iso: string) => format(new Date(iso), "yyyy-MM-dd'T'HH:mm")
+
+  const openEdit = (ev: CalendarEvent) => {
+    setEditing(ev)
+    setFormTitle(ev.title)
+    setFormType(ev.event_type)
+    setFormDesc(ev.description || '')
+    setFormLocation(ev.location || '')
+    setFormCourseId(ev.course_id || '')
+    setFormPersonId(ev.invitee_id || '')
+    setFormSemester(ev.semester || 'everyone')
+    if (ev.event_type === 'holiday') {
+      setFormDate(format(new Date(ev.start_at), 'yyyy-MM-dd'))
+    } else {
+      setFormStart(toLocalInput(ev.start_at))
+      setFormEnd(toLocalInput(ev.end_at))
+    }
+    setSelectedEvent(null)
+    setShowCreate(true)
   }
 
-  const createEvent = async () => {
-    if (!formTitle) { toast.error('Title is required'); return }
+  const saveEvent = async () => {
+    if (!formTitle.trim()) { toast.error('Title is required'); return }
 
     let startAt: string
     let endAt: string
@@ -74,59 +112,75 @@ export default function SchedulerPage() {
       endAt = new Date(formDate + 'T23:59:59').toISOString()
     } else {
       if (!formStart || !formEnd) { toast.error('Start and end time required'); return }
+      if (new Date(formEnd) <= new Date(formStart)) { toast.error('The event must end after it starts'); return }
       startAt = new Date(formStart).toISOString()
       endAt = new Date(formEnd).toISOString()
     }
 
+    setSaving(true)
     try {
-      const payload: any = {
-        title: formTitle, event_type: formType,
-        start_at: startAt,
-        end_at: endAt,
-        description: formDesc || null,
-      }
-
-      if (formType === 'holiday') {
-        payload.semester = formSemester
-        payload.description = formSemester === 'everyone'
-          ? `Holiday for entire department${formDesc ? ' - ' + formDesc : ''}`
-          : `Holiday for Semester ${formSemester}${formDesc ? ' - ' + formDesc : ''}`
-        payload.course_id = null
-      } else if (formType === 'meeting' && formPersonId) {
-        const person = staffList.find(s => s.id === formPersonId)
-        if (person) {
-          payload.description = `Meeting with ${person.full_name}${formDesc ? ' - ' + formDesc : ''}`
-        }
-        payload.course_id = null
-      } else if (formType === 'lecture' && formPersonId) {
-        const person = staffList.find(s => s.id === formPersonId)
-        if (person) {
-          payload.description = `Lecture by ${person.full_name}${formDesc ? ' - ' + formDesc : ''}`
-        }
-        payload.course_id = formCourseId || null
+      if (editing) {
+        await api.patch(`/scheduler/events/${editing.id}`, {
+          title: formTitle.trim(),
+          event_type: formType,
+          start_at: startAt,
+          end_at: endAt,
+          description: formDesc,
+          location: formLocation,
+        })
+        toast.success('Event updated')
       } else {
-        payload.course_id = formCourseId || null
-      }
+        const payload: any = {
+          title: formTitle.trim(), event_type: formType,
+          start_at: startAt,
+          end_at: endAt,
+          description: formDesc || null,
+          location: formLocation || null,
+          course_id: null,
+        }
 
-      await api.post('/scheduler/events', payload)
-      toast.success('Event created')
+        if (formType === 'holiday') {
+          payload.semester = formSemester
+          payload.description = formSemester === 'everyone'
+            ? `Holiday for entire department${formDesc ? ' - ' + formDesc : ''}`
+            : `Holiday for Semester ${formSemester}${formDesc ? ' - ' + formDesc : ''}`
+        } else {
+          if ((formType === 'meeting' || formType === 'lecture') && formPersonId) {
+            const person = staffList.find(s => s.id === formPersonId)
+            // The invitee gets a notice and sees the event on their calendar.
+            payload.invitee_id = formPersonId
+            if (person) {
+              const prefix = formType === 'meeting' ? 'Meeting with' : 'Lecture by'
+              payload.description = `${prefix} ${person.full_name}${formDesc ? ' - ' + formDesc : ''}`
+            }
+          }
+          if (formType !== 'meeting') payload.course_id = formCourseId || null
+        }
+
+        await api.post('/scheduler/events', payload)
+        toast.success('Event created')
+      }
       setShowCreate(false)
+      setEditing(null)
       resetForm()
-      loadEvents()
-    } catch (err: any) {
-      const msg = err?.response?.data?.detail || 'Failed to create event'
-      toast.error(msg)
+      void loadEvents()
+    } catch (err) {
+      toastApiError(err, editing ? 'Failed to update event' : 'Failed to create event')
+    } finally {
+      setSaving(false)
     }
   }
 
-  const deleteEvent = async (eventId: string) => {
+  const deleteEvent = async (ev: CalendarEvent) => {
+    const warn = ev.course_id ? ' Everyone in the course will be notified.' : ''
+    if (!window.confirm(`Delete "${ev.title}"?${warn}`)) return
     try {
-      await api.delete(`/scheduler/events/${eventId}`)
+      await api.delete(`/scheduler/events/${ev.id}`)
       toast.success('Event deleted')
       setSelectedEvent(null)
-      loadEvents()
-    } catch {
-      toast.error('Failed to delete event')
+      void loadEvents()
+    } catch (err) {
+      toastApiError(err, 'Failed to delete event')
     }
   }
 
@@ -137,6 +191,7 @@ export default function SchedulerPage() {
     setFormEnd('')
     setFormDate('')
     setFormDesc('')
+    setFormLocation('')
     setFormCourseId('')
     setFormPersonId('')
     setFormSemester('everyone')
@@ -149,8 +204,9 @@ export default function SchedulerPage() {
   const calEnd = endOfWeek(monthEnd, { weekStartsOn: 0 })
   const days = eachDayOfInterval({ start: calStart, end: calEnd })
 
+  // Overlap test, so multi-day events show on every day they cover.
   const getEventsForDay = (day: Date) =>
-    events.filter(e => isSameDay(new Date(e.start_at), day))
+    events.filter(e => new Date(e.start_at) <= endOfDay(day) && new Date(e.end_at) >= startOfDay(day))
 
   const getEventColor = (eventType: string) => EVENT_COLORS[eventType] || '#9E9E9E'
 
@@ -171,13 +227,14 @@ export default function SchedulerPage() {
     ]
   }
 
-  const canDelete = user?.role === 'admin' || user?.role === 'teacher'
-
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Scheduler</h1>
-        <button className="btn btn-primary" onClick={() => { resetForm(); setShowCreate(true) }}>
+        <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          Scheduler
+          {loading && <Loader2 size={18} className="spin" color="var(--color-text-3)" />}
+        </h1>
+        <button className="btn btn-primary" onClick={() => { resetForm(); setEditing(null); setShowCreate(true) }}>
           <Plus size={16} /> New Event
         </button>
       </div>
@@ -207,6 +264,13 @@ export default function SchedulerPage() {
         </div>
         <button className="btn btn-secondary" onClick={() => setCurrentMonth(new Date())}>Today</button>
       </div>
+
+      {loadError && !loading && (
+        <div className="card" style={{ padding: 12, marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderColor: 'var(--color-danger)' }}>
+          <span className="text-small">Couldn't load events for this month.</span>
+          <button className="btn btn-secondary btn-sm" onClick={() => void loadEvents()}>Retry</button>
+        </div>
+      )}
 
       {/* Calendar Grid */}
       <div className="calendar-grid">
@@ -250,11 +314,16 @@ export default function SchedulerPage() {
             <div className="flex-between" style={{ marginBottom: 20 }}>
               <h3>{selectedEvent.title}</h3>
               <div style={{ display: 'flex', gap: 8 }}>
-                {canDelete && (
-                  <button className="btn btn-ghost btn-icon" onClick={() => deleteEvent(selectedEvent.id)}
-                    title="Delete event" style={{ color: '#DB4437' }}>
-                    <Trash2 size={18} />
-                  </button>
+                {selectedEvent.can_edit && (
+                  <>
+                    <button className="btn btn-ghost btn-icon" onClick={() => openEdit(selectedEvent)} title="Edit event">
+                      <Pencil size={17} />
+                    </button>
+                    <button className="btn btn-ghost btn-icon" onClick={() => deleteEvent(selectedEvent)}
+                      title="Delete event" style={{ color: '#DB4437' }}>
+                      <Trash2 size={18} />
+                    </button>
+                  </>
                 )}
                 <button className="btn btn-ghost btn-icon" onClick={() => setSelectedEvent(null)}>
                   <X size={20} />
@@ -273,7 +342,8 @@ export default function SchedulerPage() {
                 <p className="font-medium">
                   {selectedEvent.event_type === 'holiday'
                     ? format(new Date(selectedEvent.start_at), 'PPP') + ' (Full Day)'
-                    : `${format(new Date(selectedEvent.start_at), 'PPp')} — ${format(new Date(selectedEvent.end_at), 'p')}`
+                    : `${format(new Date(selectedEvent.start_at), 'PPp')} — ${format(new Date(selectedEvent.end_at),
+                        startOfDay(new Date(selectedEvent.start_at)).getTime() === startOfDay(new Date(selectedEvent.end_at)).getTime() ? 'p' : 'PPp')}`
                   }
                 </p>
               </div>
@@ -306,11 +376,11 @@ export default function SchedulerPage() {
 
       {/* Create Event Modal */}
       {showCreate && (
-        <div className="modal-overlay" onClick={() => setShowCreate(false)}>
+        <div className="modal-overlay" onClick={() => { setShowCreate(false); setEditing(null) }}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>New Event</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
+              <h3>{editing ? 'Edit Event' : 'New Event'}</h3>
+              <button className="btn btn-ghost btn-icon" onClick={() => { setShowCreate(false); setEditing(null) }}><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">
@@ -320,14 +390,19 @@ export default function SchedulerPage() {
               <div className="grid-2">
                 <div className="input-group">
                   <label className="input-label">Type</label>
-                  <select className="input" value={formType} onChange={e => setFormType(e.target.value)}>
+                  <select className="input" value={formType} onChange={e => setFormType(e.target.value)} disabled={!!editing && editing.event_type === 'holiday'}>
                     {getEventTypeOptions().map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 </div>
                 <div className="input-group">
-                  {formType === 'meeting' || formType === 'lecture' ? (
+                  {editing ? (
+                    <>
+                      <label className="input-label">Location</label>
+                      <input className="input" value={formLocation} onChange={e => setFormLocation(e.target.value)} placeholder="Room / link" />
+                    </>
+                  ) : formType === 'meeting' || formType === 'lecture' ? (
                     <>
                       <label className="input-label">{formType === 'lecture' ? 'Teacher' : 'Person'}</label>
                       <select className="input" value={formPersonId} onChange={e => setFormPersonId(e.target.value)}>
@@ -338,12 +413,12 @@ export default function SchedulerPage() {
                           </option>
                         ))}
                       </select>
-                      {formType === 'lecture' && (
+                      {formType === 'lecture' && postableCourses.length > 0 && (
                         <div style={{ marginTop: 12 }}>
                           <label className="input-label">Course</label>
                           <select className="input" value={formCourseId} onChange={e => setFormCourseId(e.target.value)}>
                             <option value="">None (Personal)</option>
-                            {courses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            {postableCourses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                           </select>
                         </div>
                       )}
@@ -358,13 +433,18 @@ export default function SchedulerPage() {
                         ))}
                       </select>
                     </>
-                  ) : (
+                  ) : postableCourses.length > 0 ? (
                     <>
                       <label className="input-label">Course</label>
                       <select className="input" value={formCourseId} onChange={e => setFormCourseId(e.target.value)}>
                         <option value="">None (Personal)</option>
-                        {courses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        {postableCourses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
+                    </>
+                  ) : (
+                    <>
+                      <label className="input-label">Location</label>
+                      <input className="input" value={formLocation} onChange={e => setFormLocation(e.target.value)} placeholder="Room / link" />
                     </>
                   )}
                 </div>
@@ -395,8 +475,10 @@ export default function SchedulerPage() {
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-ghost" onClick={() => setShowCreate(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={createEvent}>Create Event</button>
+              <button className="btn btn-ghost" onClick={() => { setShowCreate(false); setEditing(null) }}>Cancel</button>
+              <button className="btn btn-primary" onClick={saveEvent} disabled={saving}>
+                {saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Event'}
+              </button>
             </div>
           </div>
         </div>

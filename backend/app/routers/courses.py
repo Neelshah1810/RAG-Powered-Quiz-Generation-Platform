@@ -126,7 +126,7 @@ async def delete_section(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     authz.assert_course_staff(course_id, current_user)
-    await course_service.delete_section(section_id)
+    await course_service.delete_section(course_id, section_id)
 
 
 # ─── Enrollments (the People tab) ────────────────────────────────────────────

@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from typing import Optional
 
 from fastapi import (
@@ -41,6 +42,9 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
+from jose import jwt
+
+from app.config import get_settings
 
 from app.dependencies import CurrentUser, get_current_user
 from app.models.chat import (
@@ -141,7 +145,8 @@ async def update_group(group_id: str, data: ChatGroupUpdate, user: CurrentUser =
 @router.delete("/groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_group(group_id: str, user: CurrentUser = Depends(get_current_user)):
     recipients = await run_in_threadpool(chat_service.delete_group, group_id, user)
-    await hub.publish(recipients, {"type": "group.removed", "group_id": group_id})
+    # The actor already knows (their UI shows "Group deleted").
+    await hub.publish([u for u in recipients if u != user.id], {"type": "group.removed", "group_id": group_id})
 
 
 @router.post("/groups/{group_id}/members")
@@ -158,7 +163,8 @@ async def add_members(group_id: str, data: ChatMembersAdd, user: CurrentUser = D
 @router.delete("/groups/{group_id}/members/{member_id}")
 async def remove_member(group_id: str, member_id: str, user: CurrentUser = Depends(get_current_user)):
     detail, system = await run_in_threadpool(chat_service.remove_member, group_id, user, member_id)
-    await hub.publish([member_id], {"type": "group.removed", "group_id": group_id})
+    if member_id != user.id:  # someone who left already knows
+        await hub.publish([member_id], {"type": "group.removed", "group_id": group_id})
     recipients = await run_in_threadpool(chat_service.member_ids, group_id)
     await _notify_group_changed(group_id, recipients)
     await _notify_message("message.new", system)
@@ -198,7 +204,21 @@ async def upload_attachment(
     file: UploadFile = File(...),
     user: CurrentUser = Depends(get_current_user),
 ):
-    data = await file.read()
+    # Authorise and size-check BEFORE buffering the body, so a non-member or an
+    # oversized upload can't make the server read gigabytes into memory.
+    await run_in_threadpool(chat_service.assert_can_upload, group_id, user)
+    limit = get_settings().max_upload_bytes
+    if file.size is not None and file.size > limit:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"File is larger than {get_settings().MAX_UPLOAD_MB} MB.",
+        )
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"File is larger than {get_settings().MAX_UPLOAD_MB} MB.",
+        )
     return await run_in_threadpool(
         chat_service.upload_attachment, group_id, user, file.filename or "file", data, file.content_type
     )
@@ -236,7 +256,9 @@ async def close_poll(message_id: str, user: CurrentUser = Depends(get_current_us
 # WebSocket
 # ─────────────────────────────────────────────────────────────────────────────
 
-_MEMBERSHIP_TTL = 60.0
+# Positive membership answers are cached briefly for typing relays; negative
+# answers are never cached, and a removed member drops out within this window.
+_MEMBERSHIP_TTL = 15.0
 
 
 @router.websocket("/ws")
@@ -248,6 +270,9 @@ async def chat_socket(ws: WebSocket):
         raw = await asyncio.wait_for(ws.receive_text(), timeout=10)
         token = (json.loads(raw) or {}).get("token") or ""
         user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        # The socket's authority ends when the token does; the client then
+        # reconnects with its refreshed token.
+        expires_at = float(jwt.get_unverified_claims(token).get("exp") or 0) or (time.time() + 3600)
     except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, HTTPException, Exception) as exc:
         logger.info("Chat socket auth failed: %s", getattr(exc, "detail", exc))
         try:
@@ -263,16 +288,26 @@ async def chat_socket(ws: WebSocket):
     membership: dict[str, tuple[bool, float]] = {}
 
     async def is_member(group_id: str) -> bool:
+        try:
+            uuid.UUID(group_id)
+        except ValueError:
+            return False
         cached = membership.get(group_id)
         if cached and time.monotonic() - cached[1] < _MEMBERSHIP_TTL:
             return cached[0]
         ok = await run_in_threadpool(lambda: chat_service._get_membership(group_id, user.id) is not None)
-        membership[group_id] = (ok, time.monotonic())
+        if ok:
+            membership[group_id] = (True, time.monotonic())
+        else:
+            membership.pop(group_id, None)
         return ok
 
     try:
         while True:
             raw = await ws.receive_text()
+            if time.time() >= expires_at:
+                await ws.close(code=4401, reason="Token expired")
+                break
             try:
                 frame = json.loads(raw)
             except ValueError:

@@ -22,6 +22,7 @@ thread pool and then publishes the returned events over the WebSocket hub.
 from __future__ import annotations
 
 import logging
+import mimetypes
 import random
 import uuid
 from datetime import datetime, timezone
@@ -46,10 +47,39 @@ logger = logging.getLogger(__name__)
 _IN_CHUNK = 100  # keep PostgREST `in.(...)` URLs well under proxy limits
 STAFF_ROLES = ("teacher", "admin")
 
-# A direct (1:1) chat is an ordinary chat_groups row whose description carries
-# "__dm__:<lower user id>:<higher user id>" — no schema change needed. The
-# marker makes get-or-create deterministic and is never shown to users.
+# A direct (1:1) chat is a chat_groups row with dm_key set to
+# "__dm__:<lower user id>:<higher user id>". dm_key is written only by
+# open_direct (never by a client) and is UNIQUE, which makes get-or-create
+# deterministic and race-safe (migration 007).
 DM_PREFIX = "__dm__:"
+
+# Reactions are limited to the picker's set, so a reaction can't be used to
+# post free text into an announcement-only group.
+ALLOWED_REACTIONS = frozenset(["👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "✅"])
+
+# Content types the browser may render inline. Everything else is stored and
+# served as a download (application/octet-stream), so an uploaded .html/.svg
+# can never execute in a tab on the storage domain.
+_INLINE_MIME = {
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "video/mp4", "video/webm", "video/quicktime",
+    "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/mp4",
+    "application/pdf",
+}
+
+
+def _safe_mime(file_name: str) -> str:
+    """Content type derived from the extension (never trusted from the client)."""
+    guessed = (mimetypes.guess_type(file_name)[0] or "").lower()
+    return guessed if guessed in _INLINE_MIME else "application/octet-stream"
+
+
+def _valid_uuid(value: str, what: str = "id") -> str:
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid {what}.")
+    return str(value)
 
 
 def _sb():
@@ -137,16 +167,16 @@ def _dm_key(a: str, b: str) -> str:
 
 def _dm_peer_id(group: dict, viewer_id: str) -> Optional[str]:
     """The other participant's id if `group` is a direct chat, else None."""
-    desc = group.get("description") or ""
-    if not desc.startswith(DM_PREFIX):
+    key = group.get("dm_key") or ""
+    if not key.startswith(DM_PREFIX):
         return None
-    ids = desc[len(DM_PREFIX):].split(":")
+    ids = key[len(DM_PREFIX):].split(":")
     others = [i for i in ids if i != viewer_id]
     return others[0] if others else None
 
 
 def _is_direct(group: dict) -> bool:
-    return (group.get("description") or "").startswith(DM_PREFIX)
+    return bool(group.get("dm_key"))
 
 
 def _assert_not_direct(group: dict, what: str) -> None:
@@ -308,8 +338,17 @@ def _sign_attachments(messages: list[dict]) -> None:
     if not refs:
         return
 
-    by_bucket: dict[str, list[str]] = {}
+    # Re-derive the type from the file name: the stored `mime` came from the
+    # client and must not decide what renders inline.
     for a in refs:
+        a["mime"] = _safe_mime(a.get("name") or a["path"])
+
+    by_bucket: dict[str, list[str]] = {}
+    downloads: list[dict] = []
+    for a in refs:
+        if a["mime"] == "application/octet-stream":
+            downloads.append(a)  # signed below with Content-Disposition: attachment
+            continue
         bucket, key = storage_service.split_reference(a["path"], settings.BUCKET_CHAT)
         by_bucket.setdefault(bucket, []).append(key)
 
@@ -333,9 +372,22 @@ def _sign_attachments(messages: list[dict]) -> None:
                 except Exception:
                     pass
 
+    download_ids = {id(a) for a in downloads}
     for a in refs:
+        if id(a) in download_ids:
+            continue
         bucket, key = storage_service.split_reference(a["path"], settings.BUCKET_CHAT)
         a["url"] = signed.get(f"{bucket}/{key}")
+
+    for a in downloads:
+        try:
+            a["url"] = storage_service.create_signed_url(
+                a["path"], settings.BUCKET_CHAT,
+                download_name=a.get("name") or "file",
+                expires_in=settings.CHAT_SIGNED_URL_TTL_SECONDS,
+            )
+        except Exception:
+            a["url"] = None
 
 
 def serialize_messages(rows: list[dict]) -> list[dict]:
@@ -558,6 +610,10 @@ def update_group(group_id: str, user: CurrentUser, data: ChatGroupUpdate) -> tup
     group, _ = assert_group_admin(group_id, user)
     _assert_not_direct(group, "change settings")
     patch = data.model_dump(exclude_unset=True)
+    # Explicit nulls: description may be cleared; name/post_policy may not.
+    for field in ("name", "post_policy"):
+        if field in patch and patch[field] is None:
+            patch.pop(field)
     if "name" in patch:
         patch["name"] = (patch["name"] or "").strip()
         if not patch["name"]:
@@ -617,6 +673,7 @@ def add_members(group_id: str, user: CurrentUser, user_ids: list[str]) -> tuple[
 
 def remove_member(group_id: str, user: CurrentUser, target_id: str) -> tuple[Optional[dict], dict]:
     """Remove someone (group admin) or leave (staff only). Returns (detail or None if caller left, system msg)."""
+    _valid_uuid(target_id, "user id")
     group, membership = assert_member(group_id, user)
     _assert_not_direct(group, "remove people or leave")
     leaving = target_id == user.id
@@ -684,7 +741,7 @@ def open_direct(user: CurrentUser, peer_id: str) -> tuple[dict, list[str], bool]
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Teacher or admin not found.")
 
     key = _dm_key(user.id, peer_id)
-    existing = _sb().table("chat_groups").select("id").eq("description", key).limit(1).execute().data or []
+    existing = _sb().table("chat_groups").select("id").eq("dm_key", key).limit(1).execute().data or []
     if existing:
         # Re-add either side if they were somehow removed, so the chat always works.
         gid = existing[0]["id"]
@@ -693,13 +750,20 @@ def open_direct(user: CurrentUser, peer_id: str) -> tuple[dict, list[str], bool]
                 _sb().table("chat_members").insert({"group_id": gid, "user_id": uid, "role": "member", "added_by": user.id}).execute()
         return get_group_detail(gid, user), [user.id, peer_id], False
 
-    group = _sb().table("chat_groups").insert({
-        "name": "Direct chat",
-        "description": key,
-        "created_by": user.id,
-        "post_policy": "everyone",
-        "color": generate_course_color(random.randrange(1000)),
-    }).execute().data[0]
+    try:
+        group = _sb().table("chat_groups").insert({
+            "name": "Direct chat",
+            "dm_key": key,
+            "created_by": user.id,
+            "post_policy": "everyone",
+            "color": generate_course_color(random.randrange(1000)),
+        }).execute().data[0]
+    except Exception:
+        # Lost a race with the other person opening the same chat (unique dm_key).
+        existing = _sb().table("chat_groups").select("id").eq("dm_key", key).limit(1).execute().data or []
+        if not existing:
+            raise
+        return get_group_detail(existing[0]["id"], user), [user.id, peer_id], False
     _sb().table("chat_members").insert([
         {"group_id": group["id"], "user_id": user.id, "role": "member", "added_by": user.id},
         {"group_id": group["id"], "user_id": peer_id, "role": "member", "added_by": user.id},
@@ -739,13 +803,17 @@ def post_message(group_id: str, user: CurrentUser, data: ChatMessageCreate) -> d
     if data.is_important and not _is_group_admin(membership):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only group admins can mark messages as important.")
 
-    # Attachments must have been uploaded into *this* group's folder.
-    prefix = f"{settings.BUCKET_CHAT}/{group_id}/"
+    # Attachments must be the caller's own uploads into *this* group
+    # (uploads go to <group>/<uploader>/...). Otherwise a member could attach
+    # someone else's file and then delete it by deleting their own message.
+    prefix = f"{settings.BUCKET_CHAT}/{group_id}/{user.id}/"
     attachments = []
     for a in data.attachments:
         if not a.path.startswith(prefix) or ".." in a.path:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid attachment.")
-        attachments.append(a.model_dump())
+        item = a.model_dump()
+        item["mime"] = _safe_mime(a.name or a.path)
+        attachments.append(item)
 
     row: dict[str, Any] = {
         "group_id": group_id,
@@ -797,8 +865,10 @@ def set_reaction(message_id: str, user: CurrentUser, emoji: Optional[str]) -> di
     assert_member(message["group_id"], user)
     if message.get("deleted_at") or message.get("kind") == "system":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't react to this message.")
-    _sb().table("chat_reactions").delete().eq("message_id", message_id).eq("user_id", user.id).execute()
     emoji = (emoji or "").strip()
+    if emoji and emoji not in ALLOWED_REACTIONS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unsupported reaction.")
+    _sb().table("chat_reactions").delete().eq("message_id", message_id).eq("user_id", user.id).execute()
     if emoji:
         _sb().table("chat_reactions").insert({"message_id": message_id, "user_id": user.id, "emoji": emoji}).execute()
     return _message_payload(message_id)
@@ -841,16 +911,24 @@ def close_poll(message_id: str, user: CurrentUser) -> dict:
     return _message_payload(message_id)
 
 
-def upload_attachment(group_id: str, user: CurrentUser, file_name: str, data: bytes, content_type: Optional[str]) -> dict:
-    settings = get_settings()
+def assert_can_upload(group_id: str, user: CurrentUser) -> None:
+    """Membership + posting rights, checked before the request body is read."""
     group, membership = assert_member(group_id, user)
     if not _can_post(group, membership):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only teachers and admins can send files in this group.")
+
+
+def upload_attachment(group_id: str, user: CurrentUser, file_name: str, data: bytes, content_type: Optional[str]) -> dict:
+    settings = get_settings()
+    assert_can_upload(group_id, user)
     storage_service.assert_submission_upload_allowed(file_name, len(data))
 
-    key = storage_service.build_object_key(group_id, file_name=file_name)
+    # Stored under the uploader's folder (see post_message) with a server-chosen
+    # content type, so nothing the client claims decides how it is served.
+    mime = _safe_mime(file_name)
+    key = storage_service.build_object_key(group_id, user.id, file_name=file_name)
     try:
-        path = storage_service.upload_bytes(settings.BUCKET_CHAT, key, data, content_type)
+        path = storage_service.upload_bytes(settings.BUCKET_CHAT, key, data, mime)
     except storage_service.StorageError as exc:
         logger.error("Chat upload failed: %s", exc)
         raise HTTPException(
@@ -861,5 +939,5 @@ def upload_attachment(group_id: str, user: CurrentUser, file_name: str, data: by
         "path": path,
         "name": file_name,
         "size": len(data),
-        "mime": content_type or "application/octet-stream",
+        "mime": mime,
     }

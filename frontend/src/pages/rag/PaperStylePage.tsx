@@ -4,7 +4,7 @@
 // ============================================================
 import { useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
 import type { Course, GeneratedSet } from '@/lib/types'
 import { Sparkles, Plus, Trash2, Edit3, Save, CheckCircle, FileText, Download, Layers } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -243,7 +243,7 @@ export default function PaperStylePage() {
       toast.success(`Paper Style (${examType.toUpperCase()} - ${totalMarks} Marks) saved successfully!`)
       api.get('/rag/sets', { params: { mode: 'paper_style' } }).then(r => setHistory(Array.isArray(r.data) ? r.data : []))
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to save paper style')
+      toastApiError(err, 'Failed to save paper style')
     }
     setSaving(false)
   }

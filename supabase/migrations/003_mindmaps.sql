@@ -14,14 +14,17 @@ CREATE TABLE IF NOT EXISTS public.mindmaps (
 ALTER TABLE public.mindmaps ENABLE ROW LEVEL SECURITY;
 
 -- RLS Policies
+DROP POLICY IF EXISTS "Users can view their own mindmaps" ON public.mindmaps;
 CREATE POLICY "Users can view their own mindmaps"
     ON public.mindmaps FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can create their own mindmaps" ON public.mindmaps;
 CREATE POLICY "Users can create their own mindmaps"
     ON public.mindmaps FOR INSERT
     WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can delete their own mindmaps" ON public.mindmaps;
 CREATE POLICY "Users can delete their own mindmaps"
     ON public.mindmaps FOR DELETE
     USING (auth.uid() = user_id);

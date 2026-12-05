@@ -4,9 +4,9 @@
 // ============================================================
 import { useState, useEffect } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
 import type { Course, Notice } from '@/lib/types'
-import { Bell, ClipboardList, Calendar, Award, AlertCircle } from 'lucide-react'
+import { Bell, ClipboardList, Calendar, Award, AlertCircle, Trash2 } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 
@@ -33,6 +33,8 @@ export default function NoticeBoardPage() {
   const [unreadCount, setUnreadCount] = useState(0)
   const [filter, setFilter] = useState<string>('')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [posting, setPosting] = useState(false)
   const [showCreate, setShowCreate] = useState(false)
   const [formTitle, setFormTitle] = useState('')
   const [formBody, setFormBody] = useState('')
@@ -45,9 +47,13 @@ export default function NoticeBoardPage() {
   useEffect(() => { loadNotices() }, [filter])
   useEffect(() => {
     if (canPost) {
-      api.get('/courses/').then(r => setCourses(Array.isArray(r.data) ? r.data : [])).catch(() => {})
+      // Teachers can only post to courses they teach; admins to any.
+      api.get('/courses/').then(r => {
+        const list = Array.isArray(r.data) ? r.data : []
+        setCourses(isAdmin ? list : list.filter((c: any) => c.my_role === 'teacher'))
+      }).catch(() => {})
     }
-  }, [canPost])
+  }, [canPost, isAdmin])
 
   const loadNotices = async () => {
     setLoading(true)
@@ -55,40 +61,75 @@ export default function NoticeBoardPage() {
       const params: any = {}
       if (filter) params.notice_type = filter
       const { data } = await api.get('/notices/', { params })
-      setNotices(data.notices || [])
-      setUnreadCount(data.unread_count || 0)
-    } catch { /* ignore */ }
+      setNotices(Array.isArray(data?.notices) ? data.notices : [])
+      setUnreadCount(data?.unread_count || 0)
+      setLoadError(false)
+    } catch (err) {
+      setLoadError(true)
+      toastApiError(err, 'Could not load notices')
+    }
     setLoading(false)
   }
 
+  // Marks the whole feed (all types, all pages) — not just what's on screen.
   const markAllRead = async () => {
-    const unread = notices.filter(n => !n.is_read).map(n => n.id)
-    if (unread.length === 0) return
     try {
-      await api.post('/notices/mark-read', { notice_ids: unread })
-      loadNotices()
+      const { data } = await api.post('/notices/mark-all-read')
+      setNotices(ns => ns.map(n => ({ ...n, is_read: true })))
+      setUnreadCount(data?.unread_count || 0)
       toast.success('All marked as read')
-    } catch { /* ignore */ }
+    } catch (err) {
+      toastApiError(err, 'Could not mark notices as read')
+    }
+  }
+
+  const markOneRead = async (notice: Notice) => {
+    if (notice.is_read) return
+    // Optimistic: no full reload (which flashed the skeleton on every click).
+    setNotices(ns => ns.map(n => n.id === notice.id ? { ...n, is_read: true } : n))
+    setUnreadCount(c => Math.max(0, c - 1))
+    try {
+      const { data } = await api.post('/notices/mark-read', { notice_ids: [notice.id] })
+      if (typeof data?.unread_count === 'number') setUnreadCount(data.unread_count)
+    } catch {
+      setNotices(ns => ns.map(n => n.id === notice.id ? { ...n, is_read: false } : n))
+      setUnreadCount(c => c + 1)
+    }
+  }
+
+  const deleteNotice = async (notice: Notice) => {
+    if (!window.confirm(`Delete the notice "${notice.title}"?`)) return
+    try {
+      await api.delete(`/notices/${notice.id}`)
+      setNotices(ns => ns.filter(n => n.id !== notice.id))
+      if (!notice.is_read) setUnreadCount(c => Math.max(0, c - 1))
+      toast.success('Notice deleted')
+    } catch (err) {
+      toastApiError(err, 'Could not delete notice')
+    }
   }
 
   const createNotice = async () => {
-    if (!formTitle || !formBody) { toast.error('Fill in title and body'); return }
+    if (!formTitle.trim() || !formBody.trim()) { toast.error('Fill in title and body'); return }
     if (!isAdmin && !formCourseId) {
       toast.error('Select a course to post to')
       return
     }
+    setPosting(true)
     try {
       await api.post('/notices/', {
-        title: formTitle,
-        body: formBody,
+        title: formTitle.trim(),
+        body: formBody.trim(),
         notice_type: formType,
         course_id: formCourseId || null,
       })
       toast.success('Notice posted')
       setShowCreate(false); setFormTitle(''); setFormBody(''); setFormType('announcement'); setFormCourseId('')
       loadNotices()
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to post notice')
+    } catch (err) {
+      toastApiError(err, 'Failed to post notice')
+    } finally {
+      setPosting(false)
     }
   }
 
@@ -119,7 +160,12 @@ export default function NoticeBoardPage() {
         ))}
       </div>
 
-      {loading ? (
+      {loadError && !loading ? (
+        <div className="card flex-center" style={{ padding: 40, flexDirection: 'column', gap: 12 }}>
+          <p className="text-muted">Couldn't load notices.</p>
+          <button className="btn btn-secondary" onClick={loadNotices}>Retry</button>
+        </div>
+      ) : loading ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {[1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 80 }} />)}
         </div>
@@ -136,12 +182,7 @@ export default function NoticeBoardPage() {
             return (
               <div key={notice.id} className={`notice-card ${!notice.is_read ? 'unread' : ''}`}
                 style={{ borderLeftColor: !notice.is_read ? color : 'transparent' }}
-                onClick={async () => {
-                  if (!notice.is_read) {
-                    await api.post('/notices/mark-read', { notice_ids: [notice.id] })
-                    loadNotices()
-                  }
-                }}>
+                onClick={() => void markOneRead(notice)}>
                 <div style={{
                   width: 40, height: 40, borderRadius: 10,
                   background: color + '15', display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -156,11 +197,21 @@ export default function NoticeBoardPage() {
                       {notice.created_at ? format(new Date(notice.created_at), 'MMM d, h:mm a') : ''}
                     </span>
                   </div>
-                  <p className="text-muted" style={{ marginTop: 2, fontSize: 13 }}>{notice.body}</p>
+                  <p className="text-muted" style={{ marginTop: 2, fontSize: 13, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{notice.body}</p>
                   <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                     {notice.author_name && <span className="badge badge-gray">By: {notice.author_name}</span>}
                     {notice.course_name && <span className="badge badge-gray">{notice.course_name}</span>}
                     <span className="badge badge-gray" style={{ textTransform: 'capitalize' }}>{notice.notice_type}</span>
+                    {(isAdmin || (notice.author_id && notice.author_id === user?.id)) && (
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        style={{ marginLeft: 'auto', width: 28, height: 28, padding: 0, color: 'var(--color-danger)' }}
+                        title="Delete notice"
+                        onClick={e => { e.stopPropagation(); void deleteNotice(notice) }}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -190,7 +241,7 @@ export default function NoticeBoardPage() {
               </div>
               <div className="input-group">
                 <label className="input-label">Title</label>
-                <input className="input" value={formTitle} onChange={e => setFormTitle(e.target.value)} />
+                <input className="input" value={formTitle} maxLength={300} onChange={e => setFormTitle(e.target.value)} />
               </div>
               <div className="input-group">
                 <label className="input-label">Body</label>
@@ -207,7 +258,7 @@ export default function NoticeBoardPage() {
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setShowCreate(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={createNotice}>Post</button>
+              <button className="btn btn-primary" onClick={createNotice} disabled={posting}>{posting ? 'Posting…' : 'Post'}</button>
             </div>
           </div>
         </div>

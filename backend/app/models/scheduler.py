@@ -82,6 +82,13 @@ class EventUpdate(BaseModel):
     section_id: Optional[str] = None
     reminder_minutes: Optional[int] = Field(default=None, ge=0, le=10080)
 
+    @field_validator("event_type")
+    @classmethod
+    def _not_auto_generated(cls, value: Optional[str]) -> Optional[str]:
+        if value == "assignment_due":
+            raise ValueError("assignment_due events are managed from Classroom assignments")
+        return value
+
     @model_validator(mode="after")
     def _validate_window(self) -> "EventUpdate":
         if self.start_at and self.end_at and self.end_at <= self.start_at:

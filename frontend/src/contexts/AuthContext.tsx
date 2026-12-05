@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { supabase } from '@/lib/supabase'
 import api from '@/lib/api'
+import type { AxiosError } from 'axios'
 import type { User } from '@/lib/types'
 
 interface AuthContextType {
@@ -15,6 +16,11 @@ interface AuthContextType {
   signOut: () => Promise<void>
   /** Re-read /auth/me (after editing your profile). */
   refreshProfile: () => Promise<User | null>
+  /**
+   * True when a Supabase session exists but the profile could not be loaded
+   * because the server was unreachable/erroring (not because access was denied).
+   */
+  profileUnavailable: boolean
 }
 
 const AuthContext = createContext<AuthContextType | null>(null)
@@ -39,6 +45,7 @@ function toUser(data: unknown): User | null {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [profileUnavailable, setProfileUnavailable] = useState(false)
 
   // Fetch user profile from backend
   const fetchProfile = async (): Promise<User | null> => {
@@ -47,9 +54,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const profile = toUser(data)
       if (!profile) console.error('[auth] /auth/me returned an invalid profile:', data)
       setUser(profile)
+      setProfileUnavailable(false)
       return profile
-    } catch {
-      setUser(null)
+    } catch (err) {
+      const status = (err as AxiosError)?.response?.status
+      if (status === 401 || status === 403 || status === 404) {
+        // Genuinely not allowed in: no session, or no profile on this platform.
+        setUser(null)
+        setProfileUnavailable(false)
+        return null
+      }
+      // Network blip / server error: don't log the user out. Keep whatever we
+      // had; if we had nothing, AppShell offers a retry instead of the login page.
+      setProfileUnavailable(true)
       return null
     }
   }
@@ -74,6 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setTimeout(() => { void fetchProfile() }, 0)
         } else if (event === 'SIGNED_OUT') {
           setUser(null)
+          setProfileUnavailable(false)
         }
       }
     )
@@ -94,10 +112,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     await supabase.auth.signOut()
     setUser(null)
+    setProfileUnavailable(false)
   }
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, signIn, signOut, refreshProfile: fetchProfile }}>
+    <AuthContext.Provider value={{ user, isLoading, signIn, signOut, refreshProfile: fetchProfile, profileUnavailable }}>
       {children}
     </AuthContext.Provider>
   )

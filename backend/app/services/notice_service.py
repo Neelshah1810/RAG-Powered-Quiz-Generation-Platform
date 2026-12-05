@@ -101,6 +101,69 @@ async def create_system_notice(
         return None
 
 
+def _scope(query, user: CurrentUser):
+    """
+    Restrict a notices query to what `user` may see: institute-wide notices
+    addressed to their role, notices for courses they are enrolled in, and
+    notices addressed to them personally. Admins see everything.
+    """
+    if user.role == "admin":
+        return query
+    visible_course_ids = [
+        row["course_id"]
+        for row in (
+            get_supabase_admin().table("enrollments")
+            .select("course_id")
+            .eq("user_id", user.id)
+            .execute()
+            .data
+            or []
+        )
+    ]
+    clauses = [
+        f"and(course_id.is.null,target_user_id.is.null,target_roles.cs.[\"{user.role}\"])",
+        f"target_user_id.eq.{user.id}",
+    ]
+    if visible_course_ids:
+        joined = ",".join(visible_course_ids)
+        clauses.append(f"and(course_id.in.({joined}),target_user_id.is.null)")
+    return query.or_(",".join(clauses))
+
+
+def _visible_ids(user: CurrentUser) -> set[str]:
+    """Every notice id visible to the user (paged, so no silent cap)."""
+    ids: set[str] = set()
+    page = 1000
+    start = 0
+    while True:
+        rows = (
+            _scope(get_supabase_admin().table("notices").select("id"), user)
+            .order("created_at", desc=True)
+            .range(start, start + page - 1)
+            .execute()
+            .data
+            or []
+        )
+        ids.update(r["id"] for r in rows)
+        if len(rows) < page:
+            return ids
+        start += page
+
+
+def _all_read_ids(user_id: str) -> set[str]:
+    return {
+        row["notice_id"]
+        for row in (
+            get_supabase_admin().table("notice_reads")
+            .select("notice_id")
+            .eq("user_id", user_id)
+            .execute()
+            .data
+            or []
+        )
+    }
+
+
 async def list_notices(
     user: CurrentUser,
     course_id: Optional[str] = None,
@@ -127,33 +190,17 @@ async def list_notices(
     if course_id:
         query = query.eq("course_id", course_id)
 
-    if user.role != "admin":
-        visible_course_ids = [
-            row["course_id"]
-            for row in (
-                supabase.table("enrollments")
-                .select("course_id")
-                .eq("user_id", user.id)
-                .execute()
-                .data
-                or []
-            )
-        ]
-
-        # Institute-wide notices addressed to this role, notices for a course
-        # the user is enrolled in, and notices addressed to them personally.
-        clauses = [
-            f"and(course_id.is.null,target_user_id.is.null,target_roles.cs.[\"{user.role}\"])",
-            f"target_user_id.eq.{user.id}",
-        ]
-        if visible_course_ids:
-            joined = ",".join(visible_course_ids)
-            clauses.append(f"and(course_id.in.({joined}),target_user_id.is.null)")
-
-        query = query.or_(",".join(clauses))
+    query = _scope(query, user)
 
     if notice_type:
         query = query.eq("notice_type", notice_type)
+
+    if unread_only:
+        # Filter before paginating, otherwise pages come back short and
+        # `total` counts read notices too.
+        read_all = _all_read_ids(user.id)
+        if read_all:
+            query = query.not_.in_("id", list(read_all))
 
     result = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
 
@@ -169,9 +216,6 @@ async def list_notices(
         course = notice.pop("courses", None) or {}
         notice["course_name"] = course.get("name")
         notice["course_code"] = course.get("code")
-
-    if unread_only:
-        notices = [n for n in notices if not n["is_read"]]
 
     return {
         "notices": notices,
@@ -200,76 +244,42 @@ def _read_ids(user_id: str, notice_ids: list[str]) -> set[str]:
     return {row["notice_id"] for row in (result.data or [])}
 
 
-async def mark_as_read(user_id: str, notice_ids: list[str]) -> int:
-    """Record notices as read. Returns how many rows were written."""
-    if not notice_ids:
+async def mark_as_read(user: CurrentUser, notice_ids: list[str]) -> int:
+    """Record notices as read. Ids the user cannot see are ignored (no FK 500s)."""
+    wanted = list(dict.fromkeys(notice_ids))
+    if not wanted:
         return 0
-    records = [{"notice_id": nid, "user_id": user_id} for nid in dict.fromkeys(notice_ids)]
-    result = (
-        get_supabase_admin()
-        .table("notice_reads")
-        .upsert(records, on_conflict="notice_id,user_id")
-        .execute()
-    )
-    return len(result.data or [])
+    allowed = _visible_ids(user)
+    return _write_reads(user.id, [nid for nid in wanted if nid in allowed])
+
+
+def _write_reads(user_id: str, notice_ids: list[str]) -> int:
+    written = 0
+    for i in range(0, len(notice_ids), 500):
+        records = [{"notice_id": nid, "user_id": user_id} for nid in notice_ids[i : i + 500]]
+        result = (
+            get_supabase_admin()
+            .table("notice_reads")
+            .upsert(records, on_conflict="notice_id,user_id")
+            .execute()
+        )
+        written += len(result.data or [])
+    return written
 
 
 async def mark_all_read(user: CurrentUser) -> int:
-    """Mark every notice currently visible to this user as read."""
-    feed = await list_notices(user, limit=MAX_LIMIT)
-    unread = [n["id"] for n in feed["notices"] if not n["is_read"]]
-    return await mark_as_read(user.id, unread)
+    """Mark every notice visible to this user as read — the whole feed, not one page."""
+    unread = list(_visible_ids(user) - _all_read_ids(user.id))
+    return _write_reads(user.id, unread)
 
 
 async def get_unread_count(user: CurrentUser) -> int:
-    """
-    Unread notices for the sidebar badge.
-
-    Counts visible ids minus read ids in two cheap queries rather than
-    re-materialising the feed (which would recurse into list_notices).
-    """
-    supabase = get_supabase_admin()
-
+    """Unread notices for the sidebar badge: visible ids minus read ids."""
     try:
-        query = supabase.table("notices").select("id")
-
-        if user.role != "admin":
-            visible_course_ids = [
-                row["course_id"]
-                for row in (
-                    supabase.table("enrollments")
-                    .select("course_id")
-                    .eq("user_id", user.id)
-                    .execute()
-                    .data
-                    or []
-                )
-            ]
-            clauses = [
-                f"and(course_id.is.null,target_user_id.is.null,target_roles.cs.[\"{user.role}\"])",
-                f"target_user_id.eq.{user.id}",
-            ]
-            if visible_course_ids:
-                joined = ",".join(visible_course_ids)
-                clauses.append(f"and(course_id.in.({joined}),target_user_id.is.null)")
-            query = query.or_(",".join(clauses))
-
-        visible = {row["id"] for row in (query.limit(500).execute().data or [])}
+        visible = _visible_ids(user)
         if not visible:
             return 0
-
-        read = {
-            row["notice_id"]
-            for row in (
-                supabase.table("notice_reads")
-                .select("notice_id")
-                .eq("user_id", user.id)
-                .execute()
-                .data
-                or []
-            )
-        }
-        return len(visible - read)
+        return len(visible - _all_read_ids(user.id))
     except Exception as exc:
         logger.warning("Unread count failed for %s: %s", user.id, exc)
         return 0

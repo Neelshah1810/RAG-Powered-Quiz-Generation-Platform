@@ -3,19 +3,22 @@
 // Google-style clean login form
 // ============================================================
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { Eye, EyeOff } from 'lucide-react'
 import BrandLogo from '@/components/common/BrandLogo'
 import toast from 'react-hot-toast'
 
 export default function LoginPage() {
-  const { signIn } = useAuth()
+  const { signIn, user, isLoading } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPw, setShowPw] = useState(false)
   const [loading, setLoading] = useState(false)
+
+  // Already signed in (e.g. opened /login in a new tab): go straight in.
+  if (!isLoading && user && !loading) return <Navigate to="/dashboard" replace />
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

@@ -1,51 +1,55 @@
-import React, { Component } from 'react'
+import { Component } from 'react'
 import type { ErrorInfo, ReactNode } from 'react'
 
 interface Props {
   children?: ReactNode
+  /** When this value changes (e.g. the route), the boundary clears its error. */
+  resetKey?: unknown
+  /** Render nothing on error instead of the error card (for non-essential UI). */
+  silent?: boolean
 }
 
 interface State {
-  hasError: boolean
   error: Error | null
 }
 
 export default class ErrorBoundary extends Component<Props, State> {
-  public state: State = {
-    hasError: false,
-    error: null
-  }
+  public state: State = { error: null }
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error }
+    return { error }
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo)
   }
 
-  public render() {
-    if (this.state.hasError) {
-      return (
-        <div style={{ padding: '2rem', maxWidth: '800px', margin: '0 auto', fontFamily: 'monospace' }}>
-          <h1 style={{ color: '#e53935' }}>Something went wrong.</h1>
-          <p>A rendering error occurred in the React tree.</p>
-          <pre style={{ background: '#f5f5f5', padding: '1rem', overflowX: 'auto', borderRadius: '4px', color: '#333' }}>
-            {this.state.error?.toString()}
-          </pre>
-          <pre style={{ background: '#f5f5f5', padding: '1rem', overflowX: 'auto', borderRadius: '4px', color: '#333', marginTop: '1rem' }}>
-            {this.state.error?.stack}
-          </pre>
-          <button 
-            onClick={() => window.location.reload()}
-            style={{ marginTop: '1rem', padding: '0.5rem 1rem', background: '#4285F4', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
-          >
-            Reload Page
-          </button>
-        </div>
-      )
+  public componentDidUpdate(prev: Props) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+      this.setState({ error: null })
     }
+  }
 
-    return this.props.children
+  public render() {
+    if (!this.state.error) return this.props.children
+    if (this.props.silent) return null
+
+    return (
+      <div className="card" style={{ padding: 32, maxWidth: 640, margin: '40px auto', textAlign: 'center' }}>
+        <h2 style={{ color: 'var(--color-danger)', marginBottom: 8 }}>Something went wrong on this page</h2>
+        <p className="text-muted" style={{ marginBottom: 16 }}>
+          Try again, or use the menu to go somewhere else. If it keeps happening, tell your administrator.
+        </p>
+        {import.meta.env.DEV && (
+          <pre style={{ textAlign: 'left', background: 'var(--color-surface-2)', padding: 12, borderRadius: 8, overflowX: 'auto', fontSize: 12 }}>
+            {this.state.error.stack || String(this.state.error)}
+          </pre>
+        )}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 16 }}>
+          <button className="btn btn-secondary" onClick={() => this.setState({ error: null })}>Try again</button>
+          <button className="btn btn-primary" onClick={() => window.location.reload()}>Reload page</button>
+        </div>
+      </div>
+    )
   }
 }

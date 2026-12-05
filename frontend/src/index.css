@@ -1027,3 +1027,9 @@ textarea.input { resize: vertical; min-height: 80px; }
 .btn-sm { padding: 6px 12px; font-size: 13px; }
 .cx-inline-icon { display: inline-block; vertical-align: -2px; margin-right: 4px; }
 @keyframes cxPop { from { transform: scale(.9); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* Message actions: also shown while the message has focus — keyboard users
+   tab to it, and on touch screens (no hover) tapping a bubble focuses it. */
+.cx-row:focus-within .cx-actions { display: flex; }
+.cx-bubble-wrap:focus { outline: none; }
+.cx-group-item:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }

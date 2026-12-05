@@ -96,7 +96,7 @@ async def mark_as_read(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Mark specific notices as read."""
-    marked = await notice_service.mark_as_read(current_user.id, data.notice_ids)
+    marked = await notice_service.mark_as_read(current_user, data.notice_ids)
     return {
         "marked": marked,
         "unread_count": await notice_service.get_unread_count(current_user),
@@ -107,7 +107,7 @@ async def mark_as_read(
 async def mark_all_as_read(current_user: CurrentUser = Depends(get_current_user)):
     """Mark everything currently visible to the caller as read."""
     marked = await notice_service.mark_all_read(current_user)
-    return {"marked": marked, "unread_count": 0}
+    return {"marked": marked, "unread_count": await notice_service.get_unread_count(current_user)}
 
 
 @router.delete("/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)

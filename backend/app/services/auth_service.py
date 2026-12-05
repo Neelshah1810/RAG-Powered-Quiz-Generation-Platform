@@ -172,7 +172,9 @@ async def refresh_session(refresh_token: str) -> dict:
 async def sign_out(access_token: str) -> None:
     """Revoke a session server-side. Best effort — the client clears its own."""
     try:
-        get_supabase_admin().auth.admin.sign_out(access_token)
+        # scope="local": end THIS session only (the library default is global,
+        # which would sign the user out on every device).
+        get_supabase_admin().auth.admin.sign_out(access_token, "local")
     except Exception as exc:
         logger.debug("Server-side sign-out was a no-op: %s", exc)
 

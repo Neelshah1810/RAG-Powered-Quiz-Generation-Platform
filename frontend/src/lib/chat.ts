@@ -139,9 +139,4 @@ export function initials(name?: string | null): string {
 }
 
 /** Human-readable message from a FastAPI error response. */
-export function errorDetail(err: any, fallback: string): string {
-  const d = err?.response?.data?.detail
-  if (typeof d === 'string') return d
-  if (Array.isArray(d) && d[0]?.msg) return d[0].msg
-  return fallback
-}
+export { apiErrorMessage as errorDetail } from './api'

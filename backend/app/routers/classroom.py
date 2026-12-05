@@ -51,9 +51,23 @@ from app.services import (
     storage_service,
 )
 from app.services.rag.ingestion import ingest_document
+from app.utils.helpers import format_local_datetime
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _assert_course_attachments(course_id: str, urls: Optional[list[str]]) -> None:
+    """
+    Attachment references must be files uploaded to THIS course's folder.
+    The download endpoints sign whatever is stored, so an arbitrary path
+    (e.g. "submissions/..." or another course's "pyq-papers/...") would hand
+    every course member a link to someone else's file.
+    """
+    prefix = f"{get_settings().BUCKET_MATERIALS}/{course_id}/"
+    for url in urls or []:
+        if not isinstance(url, str) or not url.startswith(prefix) or ".." in url:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid attachment reference.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -69,7 +83,9 @@ async def get_stream(
 ):
     """The course home feed."""
     authz.assert_course_member(course_id, current_user)
-    return await classroom_service.get_course_stream(course_id, limit)
+    return await classroom_service.get_course_stream(
+        course_id, limit, hide_pyq=current_user.role == "student"
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -97,6 +113,7 @@ async def create_announcement(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     course = authz.assert_course_staff(course_id, current_user)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     announcement = await classroom_service.create_announcement(
         course_id, current_user.id, data.text, data.attachment_urls
@@ -125,7 +142,10 @@ async def delete_announcement(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     authz.assert_course_staff(course_id, current_user)
-    await classroom_service.delete_announcement(announcement_id)
+    # Scoped to the URL's course: a teacher of course A must not be able to
+    # delete course B's announcement by id.
+    if not await classroom_service.delete_announcement(course_id, announcement_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Announcement not found")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -161,7 +181,7 @@ async def list_topics(
 ):
     """Topic tags in use on this course, for filters and generation presets."""
     authz.assert_course_member(course_id, current_user)
-    return await classroom_service.list_topics(course_id)
+    return await classroom_service.list_topics(course_id, hide_pyq=current_user.role == "student")
 
 
 @router.post(
@@ -690,6 +710,7 @@ async def create_assignment(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     course = authz.assert_course_staff(course_id, current_user)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     assignment = await classroom_service.create_assignment(
         course_id=course_id,
@@ -706,9 +727,7 @@ async def create_assignment(
     # PRD §10: assignment due dates auto-populate the Scheduler.
     await scheduler_service.sync_assignment_due_event(assignment, current_user.id)
 
-    due_note = (
-        f" Due {data.due_at.strftime('%d %b %Y, %H:%M')}." if data.due_at else ""
-    )
+    due_note = f" Due {format_local_datetime(data.due_at)}." if data.due_at else ""
     await notice_service.create_system_notice(
         title=f"New assignment in {course['name']}: {data.title}",
         body=f"Worth {data.max_points} points.{due_note}",
@@ -811,6 +830,7 @@ async def update_assignment(
 ):
     authz.assert_course_staff(course_id, current_user)
     authz.assert_assignment_in_course(assignment_id, course_id)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     updates = data.model_dump(exclude_none=True, exclude={"clear_due_date"})
 
@@ -872,9 +892,14 @@ async def submit_assignment(
     """
     settings = get_settings()
     authz.assert_course_member(course_id, current_user)
-    authz.assert_assignment_in_course(assignment_id, course_id)
+    assignment_row = authz.assert_assignment_in_course(assignment_id, course_id)
 
     has_text = bool((text_response or "").strip())
+    if file is not None and file.filename and not assignment_row.get("allow_hand_in", True):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This assignment takes a typed response only; file hand-in is turned off.",
+        )
     if file is None and not has_text:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -894,7 +919,10 @@ async def submit_assignment(
     file_url = None
     file_name = None
     if file is not None and file.filename:
-        file_bytes = await file.read()
+        # Reject oversized files before buffering them into memory.
+        if file.size is not None:
+            storage_service.assert_submission_upload_allowed(file.filename, file.size)
+        file_bytes = await file.read(settings.max_upload_bytes + 1)
         storage_service.assert_submission_upload_allowed(file.filename, len(file_bytes))
         key = storage_service.build_object_key(
             assignment_id, current_user.id, file_name=file.filename
@@ -922,6 +950,7 @@ async def submit_assignment(
         file_name=file_name,
         text_response=(text_response or "").strip() or None,
     )
+    submission["is_late"] = submission.get("status") == "late"
     submission["student_name"] = current_user.full_name
     submission["student_email"] = current_user.email
     submission["grade"] = None
