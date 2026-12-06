@@ -112,6 +112,17 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 50
 
     # ── Application ─────────────────────────────────────────────────────────
+    # --- Email (Resend) ---
+    # Sign-in codes, password resets, invitations and notice emails.
+    # onboarding@resend.dev only delivers to the Resend account owner; verify a
+    # domain at resend.com/domains to email everyone.
+    RESEND_API_KEY: str = ""
+    EMAIL_FROM: str = "Academix AI <onboarding@resend.dev>"
+    # Must match Supabase Auth's "Email OTP expiration" (default 3600 s).
+    EMAIL_OTP_EXPIRY_MINUTES: int = 60
+    # "all": email every notice. "flagged": only notices posted with send_email.
+    EMAIL_NOTICES: str = "all"
+
     APP_NAME: str = "Academix AI"
     # Used to render event times in notices/emails (the API stores UTC).
     INSTITUTE_TIMEZONE: str = "Asia/Kolkata"

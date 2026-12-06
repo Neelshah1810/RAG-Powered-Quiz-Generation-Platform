@@ -13,6 +13,8 @@ interface AuthContextType {
   user: User | null
   isLoading: boolean
   signIn: (email: string, password: string) => Promise<void>
+  signInWithCode: (email: string, code: string) => Promise<void>
+  resetPasswordWithCode: (email: string, code: string, newPassword: string) => Promise<void>
   signOut: () => Promise<void>
   /** Re-read /auth/me (after editing your profile). */
   refreshProfile: () => Promise<User | null>
@@ -110,6 +112,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // Email-code sign-in: the backend emails a Supabase one-time code; verifying
+  // it here returns a normal session.
+  const signInWithCode = async (email: string, code: string) => {
+    const { error } = await supabase.auth.verifyOtp({ email: email.trim().toLowerCase(), token: code.trim(), type: 'email' })
+    if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Check it or request a new one.' : error.message)
+    const profile = await fetchProfile()
+    if (!profile) {
+      await supabase.auth.signOut()
+      throw new Error('Signed in, but your profile could not be loaded. Please try again or contact an administrator.')
+    }
+  }
+
+  // Password reset: the recovery code signs the user in, then the new password is saved.
+  const resetPasswordWithCode = async (email: string, code: string, newPassword: string) => {
+    const { error } = await supabase.auth.verifyOtp({ email: email.trim().toLowerCase(), token: code.trim(), type: 'recovery' })
+    if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Check it or request a new one.' : error.message)
+    const { error: updateError } = await supabase.auth.updateUser({ password: newPassword })
+    if (updateError) {
+      await supabase.auth.signOut()
+      throw new Error(/different from the old/i.test(updateError.message) ? 'Choose a password different from your current one.' : updateError.message)
+    }
+    const profile = await fetchProfile()
+    if (!profile) {
+      await supabase.auth.signOut()
+      throw new Error('Password changed, but your profile could not be loaded. Sign in again.')
+    }
+  }
+
   const signOut = async () => {
     clearApiCache()
     await supabase.auth.signOut()
@@ -118,7 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, signIn, signOut, refreshProfile: fetchProfile, profileUnavailable }}>
+    <AuthContext.Provider value={{ user, isLoading, signIn, signInWithCode, resetPasswordWithCode, signOut, refreshProfile: fetchProfile, profileUnavailable }}>
       {children}
     </AuthContext.Provider>
   )

@@ -89,8 +89,9 @@ export default function ManageUsersPage() {
         email: formEmail, full_name: formName,
         password: formPassword, role: formRole,
         department: formDept || null,
+        send_invite: true,
       })
-      toast.success('User created')
+      toast.success(`User created. Invitation emailed to ${formEmail.trim()}`)
       setShowCreate(false)
       setFormEmail(''); setFormName(''); setFormPassword(''); setFormRole('student'); setFormDept('')
       loadUsers()

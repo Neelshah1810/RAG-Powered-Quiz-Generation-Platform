@@ -10,10 +10,9 @@ everyone:
                              confirmations).
   * neither set            → institute-wide, filtered by `target_roles`.
 
-Email delivery (PRD §11's second column) is queued through
-`app/services/email_service.py`, which no-ops with a log line when no
-transactional provider is configured — the in-app feed is the surface the
-product actually depends on.
+Every notice is also emailed (Resend) to the people who can see it, on a
+background thread — see `app/services/email_service.py`. Set EMAIL_NOTICES to
+"flagged" to email only notices created with send_email=True.
 """
 
 from __future__ import annotations
@@ -56,8 +55,10 @@ async def create_notice(
     result = supabase.table("notices").insert(record).execute()
     notice = (result.data or [{}])[0]
 
-    if send_email and notice:
-        from app.services import email_service
+    from app.services import email_service
+    from app.config import get_settings
+
+    if notice and (send_email or get_settings().EMAIL_NOTICES.strip().lower() == "all"):
 
         try:
             await email_service.deliver_notice(notice)

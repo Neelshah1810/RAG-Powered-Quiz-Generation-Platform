@@ -92,6 +92,31 @@ Run the backend and frontend as two services.
 
 If `VITE_API_URL` is missing or wrong, API calls hit the frontend itself and get `index.html` back; the app now rejects that and logs `Expected JSON ... but got HTML` in the browser console.
 
+## Email (Resend)
+
+Academix AI emails people through [Resend](https://resend.com):
+
+| Email | When |
+|---|---|
+| **Sign-in code** | "Email me a sign-in code" on the login page (passwordless login) |
+| **Password reset code** | "Forgot password?" on the login page |
+| **Invitation** | An admin creates a student/teacher/admin in Manage Users |
+| **Notice** | Every Notice Board notification, sent to everyone who can see it (not the author) |
+
+Codes are generated and checked by Supabase Auth (single use, expire after its Email OTP
+expiration, 1 hour by default). The backend only delivers them, so no extra tables are needed.
+Requests are throttled to one code per address every 45 s and six per hour, and unknown
+addresses get the same reply as real ones.
+
+Set `RESEND_API_KEY` and `EMAIL_FROM` in `backend/.env` (and in Railway's backend variables).
+**`onboarding@resend.dev` is Resend's test sender and only delivers to the Resend account
+owner's address.** To email students and teachers, verify your domain at
+resend.com/domains and set `EMAIL_FROM="Academix AI <noreply@your-domain>"`.
+Set the public app URL in `FRONTEND_URL` so links and the logo in emails work.
+
+API: `POST /api/auth/email-code {email}` and `POST /api/auth/password-reset {email}`.
+`POST /api/auth/signup` accepts `send_invite` (default `true`).
+
 ## Chat (Teams/WhatsApp-style)
 
 Sidebar → **Chat**, for every role.

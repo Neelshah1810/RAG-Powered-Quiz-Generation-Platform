@@ -1646,3 +1646,25 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
 /* Scheduler: date + time-dropdown pair for event start/end */
 .sched-when { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; }
 @media (max-width: 480px) { .sched-when { grid-template-columns: 1fr; } }
+
+/* ── Login (password / email code / reset) ─────────────────── */
+.login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #F8F9FA 0%, #E8F0FE 100%); padding: 24px; }
+.login-card { width: 100%; max-width: 420px; padding: 44px 40px 36px; text-align: center; }
+.login-brand { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-bottom: 8px; }
+.login-brand h1 { font-size: 28px; font-weight: 700; color: #4285F4; }
+.login-heading { text-align: left; margin-bottom: 18px; }
+.login-heading h2 { font-size: 18px; font-weight: 650; margin: 6px 0 4px; }
+.login-heading p { font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.login-back { margin-left: -10px; }
+.login-form { display: flex; flex-direction: column; gap: 16px; text-align: left; }
+.login-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.login-link { background: none; border: 0; padding: 0; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--color-primary); cursor: pointer; }
+.login-link:hover:not(:disabled) { text-decoration: underline; }
+.login-link:disabled { color: var(--color-text-3); cursor: default; }
+.login-eye { position: absolute; right: 4px; bottom: 4px; padding: 6px; }
+.login-code-input { font-size: 22px; letter-spacing: .35em; text-align: center; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.login-submit { width: 100%; padding: 12px; font-size: 15px; justify-content: center; margin-top: 4px; gap: 8px; }
+.login-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0 14px; color: var(--color-text-3); font-size: 12px; }
+.login-divider::before, .login-divider::after { content: ''; flex: 1; height: 1px; background: var(--color-border, #e5e7eb); }
+.login-alt { width: 100%; justify-content: center; gap: 8px; padding: 11px; }
+@media (max-width: 480px) { .login-card { padding: 32px 22px 28px; } }
