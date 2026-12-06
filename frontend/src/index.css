@@ -1623,3 +1623,22 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
   .qz-side-close { display: inline-flex; }
   .qz-side-scrim { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(17,24,39,.25); border-radius: 16px; animation: fadeIn .18s ease; }
 }
+
+/* The composer box draws the focus ring; the textarea inside must not draw a second one. */
+.qz-input-wrap textarea:focus,
+.qz-input-wrap textarea:focus-visible { outline: none; box-shadow: none; border-radius: 0; }
+
+/* Collapsible chat sidebar (wide screens only; narrow screens use the drawer) */
+.qz-sidebar { transition: width .2s var(--ease-out), transform .22s var(--ease-out); overflow: hidden; }
+.qz-side-rail { display: none; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0; }
+.qz-side-rail .btn-icon { width: 38px; height: 38px; border-radius: 10px; }
+.qz-side-collapse { display: inline-flex; flex-shrink: 0; }
+@container (min-width: 981px) {
+  .qz-sidebar.collapsed { width: 62px; }
+  .qz-sidebar.collapsed .qz-side-head,
+  .qz-sidebar.collapsed .qz-side-list { display: none; }
+  .qz-sidebar.collapsed .qz-side-rail { display: flex; }
+}
+@container (max-width: 980px) {
+  .qz-side-collapse { display: none; }
+}

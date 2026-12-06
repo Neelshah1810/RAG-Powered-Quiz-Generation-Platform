@@ -7,7 +7,7 @@ import {
   Sparkles, Send, BookOpen, ChevronDown, ChevronUp, RotateCcw, CheckCircle2, XCircle,
   Copy, Plus, Minus, Book, Share2, Maximize2, History, X, Loader2, ListChecks, FileText,
   GraduationCap, MessageCircleQuestion, CircleHelp, MinusCircle, Check, SquarePen, Trophy,
-  PanelLeft, Pencil, Trash2, MessageSquare, CloudOff,
+  PanelLeft, PanelLeftClose, PanelLeftOpen, Pencil, Trash2, MessageSquare, CloudOff,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -213,7 +213,15 @@ export default function QuizGenerationPage() {
   const [conversationsLoaded, setConversationsLoaded] = useState(false)
   const [convId, setConvId] = useState<string | null>(null)
   const [convLoading, setConvLoading] = useState(false)
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)       // drawer (narrow screens)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('academix:tutor-sidebar') === 'collapsed' } catch { return false }
+  })
+  const toggleCollapsed = () => setSidebarCollapsed(prev => {
+    const next = !prev
+    try { localStorage.setItem('academix:tutor-sidebar', next ? 'collapsed' : 'open') } catch { /* storage blocked */ }
+    return next
+  })
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -1154,10 +1162,21 @@ export default function QuizGenerationPage() {
 
       <div className="qz-body">
       {sidebarOpen && <div className="qz-side-scrim" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`qz-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="Your chats">
+      <aside className={`qz-sidebar ${sidebarOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label="Your chats">
+        <div className="qz-side-rail">
+          <button className="btn btn-ghost btn-icon" onClick={toggleCollapsed} aria-label="Expand chats" title="Expand chats">
+            <PanelLeftOpen size={18} />
+          </button>
+          <button className="btn btn-primary btn-icon" onClick={() => void newChat()} disabled={busy} aria-label="New chat" title="New chat">
+            <SquarePen size={16} />
+          </button>
+        </div>
         <div className="qz-side-head">
           <button className="btn btn-primary qz-side-new" onClick={() => void newChat()} disabled={busy}>
             <SquarePen size={16} /> New chat
+          </button>
+          <button className="btn btn-ghost btn-icon qz-side-collapse" onClick={toggleCollapsed} aria-label="Collapse chats" title="Collapse chats">
+            <PanelLeftClose size={18} />
           </button>
           <button className="btn btn-ghost btn-icon qz-side-close" onClick={() => setSidebarOpen(false)} aria-label="Close chats"><X size={18} /></button>
         </div>

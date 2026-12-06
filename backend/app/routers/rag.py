@@ -62,6 +62,48 @@ _FOLLOW_UP = re.compile(
 )
 
 
+_GREETING = re.compile(
+    r"^(hi+|hii+|hey+|hello+|helo|hiya|yo|namaste|good\s+(morning|afternoon|evening|night)|"
+    r"gm|howdy|sup|what'?s\s+up)\b[\s!.,?]*(there|tutor|academix|ai|bot|sir|ma'?am)?[\s!.,?]*$",
+    re.IGNORECASE,
+)
+_THANKS = re.compile(
+    r"^(thanks?|thank\s*(you|u)|thx|ty|ok(ay)?|cool|great|nice|got\s*it|awesome|perfect|understood)"
+    r"(\s+(so\s+much|a\s+lot|very\s+much|bro|sir|ma'?am|buddy|man))?[\s!.,]*$",
+    re.IGNORECASE,
+)
+_BYE = re.compile(r"^(bye+|goodbye|see\s+you|cya|good\s*night)\b[\s!.,]*$", re.IGNORECASE)
+_WHO = re.compile(r"^(who\s+are\s+you|what\s+(can|do)\s+you\s+do|what\s+are\s+you|help|how\s+does\s+this\s+work)\??[\s!.]*$", re.IGNORECASE)
+
+
+def _small_talk_reply(message: str, course_name: Optional[str]) -> Optional[str]:
+    """
+    Greetings and chit-chat are not course questions: searching the notes for
+    "hi" returns random passages and a "not in the material" refusal.
+    """
+    text = message.strip()
+    subject = f"**{course_name}**" if course_name else "your course"
+    if _GREETING.match(text):
+        return (
+            f"Hi! I'm your Academix AI tutor for {subject}. I can:\n\n"
+            "- **Explain** any topic from your notes — e.g. *\"explain Hadoop architecture\"*\n"
+            "- **Solve step by step** — e.g. *\"step by step: how MapReduce works\"*\n"
+            "- **Quiz you** — e.g. *\"quiz me on the 5 Vs\"* or *\"prepare me for internal exam\"*\n"
+            "- **Plan revision** — e.g. *\"what should I revise first?\"*\n\n"
+            "What would you like to start with?"
+        )
+    if _WHO.match(text):
+        return (
+            f"I'm Academix AI, a tutor that answers from the {subject} material your teacher uploaded. "
+            "Ask me to explain a topic, solve something step by step, quiz you, or plan your revision."
+        )
+    if _THANKS.match(text):
+        return "You're welcome! Ask me anything else about the course, or say *\"quiz me\"* to test yourself."
+    if _BYE.match(text):
+        return "Good luck with your studies! Your chat is saved — come back any time to continue."
+    return None
+
+
 def _previous_question(history) -> Optional[str]:
     """The student's last message before this one, if any."""
     for item in reversed(history or []):
@@ -189,6 +231,17 @@ async def chat_with_materials(
     authz.assert_course_member(data.course_id, current_user)
 
     message = data.message.strip()
+
+    course_row = (
+        get_supabase_admin().table("courses").select("name").eq("id", data.course_id).limit(1).execute().data or [{}]
+    )[0]
+    small_talk = _small_talk_reply(message, course_row.get("name"))
+    if small_talk:
+        return ChatResponse(
+            reply=small_talk, sources=[], intent="general_chat", course_ready=True,
+            message=None, exam_type=None, topic_hints=[], wants_quiz=False, router_confidence=1.0,
+        )
+
     previous = _previous_question(data.history)
     follow_up = previous is not None and _looks_like_follow_up(message)
     routed = await route_query(message, use_llm_fallback=not follow_up)
