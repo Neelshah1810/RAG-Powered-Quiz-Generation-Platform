@@ -210,12 +210,12 @@ function TreeCanvas({ rootNode, isFullscreen, allowWheelZoom, onClose }: CanvasP
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
   // build & layout tree
-  const { tree, nodes, edges } = useMemo(() => {
+  const { nodes, edges } = useMemo(() => {
     const t = buildTree(rootNode, 0, 'r', collapsed)
     layout(t, PAD, PAD)
     const ns: LN[] = []; const es: [LN, LN][] = []
     collect(t, ns, es)
-    return { tree: t, nodes: ns, edges: es }
+    return { nodes: ns, edges: es }
   }, [rootNode, collapsed])
 
   // canvas size (SVG needs explicit dimensions)

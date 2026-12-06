@@ -6,7 +6,7 @@ import { useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course, GeneratedSet, BlueprintLookup } from '@/lib/types'
-import { Sparkles, Plus, Trash2, Edit3, Save, CheckCircle, FileText, Download, Layers, GraduationCap } from 'lucide-react'
+import { Sparkles, Plus, Trash2, Save, CheckCircle, FileText, Download, Layers, GraduationCap } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 interface SectionConfig {

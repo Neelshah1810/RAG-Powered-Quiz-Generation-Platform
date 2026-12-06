@@ -1,15 +1,16 @@
 // ============================================================
 // Academix AI — Assignment detail (submit / grade)
 // ============================================================
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import api, { toastApiError } from '@/lib/api'
 import type { Assignment, Submission } from '@/lib/types'
 import { ArrowLeft, ClipboardList, Download, Upload, Eye, FileText } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 import FilePreviewModal from '@/components/common/FilePreviewModal'
+import { displayFileName } from '@/lib/files'
 
 type AssignmentDetail = Assignment & {
   my_status?: string
@@ -38,18 +39,31 @@ export default function AssignmentPage() {
   const isStaff = user?.role === 'teacher' || user?.role === 'admin'
   const isStudent = user?.role === 'student'
 
-  const load = async () => {
-    if (!courseId || !assignmentId) return
-    setLoading(true)
+  // Fetch everything the page needs; state is applied separately so the
+  // mount effect can drop a stale response (switching assignments quickly).
+  const fetchAssignment = useCallback(async () => {
+    if (!courseId || !assignmentId) return null
     try {
       const { data } = await api.get(`/classroom/${courseId}/assignments/${assignmentId}`)
-      setAssignment(data)
-
       if (isStaff) {
         const subs = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/submissions`)
-        setSubmissions(Array.isArray(subs.data) ? subs.data : [])
+        return { assignment: data, submissions: Array.isArray(subs.data) ? subs.data : [], mine: null }
+      }
+      const mine = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/my-submission`)
+      return { assignment: data, submissions: null, mine: mine.data || null }
+    } catch {
+      toast.error('Could not load assignment')
+      return null
+    }
+  }, [courseId, assignmentId, isStaff])
+
+  const applyAssignment = useCallback((result: Awaited<ReturnType<typeof fetchAssignment>>) => {
+    if (result) {
+      setAssignment(result.assignment)
+      if (result.submissions) {
+        setSubmissions(result.submissions)
         const drafts: Record<string, { points: string; feedback: string }> = {}
-        for (const s of (Array.isArray(subs.data) ? subs.data : [])) {
+        for (const s of result.submissions) {
           drafts[s.id] = {
             points: s.grade?.points_awarded?.toString() ?? '',
             feedback: s.grade?.feedback_text ?? '',
@@ -57,17 +71,21 @@ export default function AssignmentPage() {
         }
         setGradeDrafts(drafts)
       } else {
-        const mine = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/my-submission`)
-        setMySubmission(mine.data || null)
-        if (mine.data?.text_response) setTextResponse(mine.data.text_response)
+        setMySubmission(result.mine)
+        if (result.mine?.text_response) setTextResponse(result.mine.text_response)
       }
-    } catch {
-      toast.error('Could not load assignment')
     }
     setLoading(false)
-  }
+  }, [])
 
-  useEffect(() => { load() }, [courseId, assignmentId, user?.role])
+  useEffect(() => {
+    let cancelled = false
+    fetchAssignment().then(r => { if (!cancelled) applyAssignment(r) })
+    return () => { cancelled = true }
+  }, [fetchAssignment, applyAssignment])
+
+  // Reload after an action: show the spinner again.
+  const load = async () => { setLoading(true); applyAssignment(await fetchAssignment()) }
 
   const submitWork = async () => {
     if (!courseId || !assignmentId) return
@@ -196,7 +214,7 @@ export default function AssignmentPage() {
                 <p className="text-muted text-small" style={{ marginBottom: 6, fontWeight: 600 }}>Attachments</p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {assignment.attachment_urls.map((url, idx) => {
-                    const name = url.split('/').pop() || `Attachment ${idx + 1}`
+                    const name = displayFileName(url, `Attachment ${idx + 1}`)
                     return (
                       <div key={idx} style={{
                         display: 'flex', alignItems: 'center', gap: 8,

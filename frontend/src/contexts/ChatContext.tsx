@@ -3,32 +3,19 @@
 // One WebSocket per tab: keeps the group list + unread counts fresh
 // app-wide (sidebar badge, toasts) and fans events out to the chat page.
 // ============================================================
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, MessageSquare } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import api from '@/lib/api'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import { chatSocketURL, messagePreview } from '@/lib/chat'
 import type { ChatEvent, ChatGroup } from '@/lib/chat'
+import { ChatContext } from '@/contexts/useChat'
+import type { Listener } from '@/contexts/useChat'
 
-type Listener = (event: ChatEvent) => void
-
-interface ChatContextType {
-  groups: ChatGroup[]
-  groupsLoading: boolean
-  connected: boolean
-  totalUnread: number
-  refreshGroups: () => Promise<void>
-  subscribe: (listener: Listener) => () => void
-  sendTyping: (groupId: string) => void
-  setActiveGroup: (groupId: string | null) => void
-  markRead: (groupId: string) => void
-}
-
-const ChatContext = createContext<ChatContextType | null>(null)
 
 const PING_MS = 25_000 // under Railway's/most proxies' idle timeout
 
@@ -40,12 +27,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [groupsLoading, setGroupsLoading] = useState(true)
   const [connected, setConnected] = useState(false)
   const groupsRef = useRef<ChatGroup[]>([])
-  groupsRef.current = groups
+  useLayoutEffect(() => { groupsRef.current = groups }, [groups])
   const listeners = useRef(new Set<Listener>())
   const wsRef = useRef<WebSocket | null>(null)
   const activeGroup = useRef<string | null>(null)
   const onChatPage = useRef(false)
-  onChatPage.current = location.pathname.startsWith('/chat')
+  const isChatPage = location.pathname.startsWith('/chat')
+  useLayoutEffect(() => { onChatPage.current = isChatPage }, [isChatPage])
 
   const refreshGroups = useCallback(async () => {
     try {
@@ -103,11 +91,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [user?.id, refreshGroups, navigate])
 
   const handleRef = useRef(handleEvent)
-  handleRef.current = handleEvent
+  useLayoutEffect(() => { handleRef.current = handleEvent }, [handleEvent])
 
-  // Socket lifecycle with exponential backoff reconnect.
+  // Socket lifecycle with exponential backoff reconnect (per account, not per profile edit).
+  const userId = user?.id
   useEffect(() => {
-    if (!user) return
+    if (!userId) return
     let stopped = false
     let retry = 0
     let pingTimer: ReturnType<typeof setInterval> | undefined
@@ -183,7 +172,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       wsRef.current?.close()
       wsRef.current = null
     }
-  }, [user?.id, refreshGroups])
+  }, [userId, refreshGroups])
 
   const subscribe = useCallback((listener: Listener) => {
     listeners.current.add(listener)
@@ -211,10 +200,4 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       {children}
     </ChatContext.Provider>
   )
-}
-
-export function useChat() {
-  const ctx = useContext(ChatContext)
-  if (!ctx) throw new Error('useChat must be used within ChatProvider')
-  return ctx
 }

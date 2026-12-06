@@ -2,7 +2,7 @@
 // Academix AI — Role-gated route wrapper
 // ============================================================
 import { Navigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import type { User } from '@/lib/types'
 
 type Role = User['role']

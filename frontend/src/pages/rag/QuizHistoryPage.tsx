@@ -91,19 +91,25 @@ export default function QuizHistoryPage() {
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
 
-  const load = async () => {
-    setLoading(true)
+  const fetchQuizzes = async () => {
     try {
       const { data } = await api.get<SavedQuiz[]>('/rag/quiz-history', { params: { limit: 100 } })
-      setQuizzes(Array.isArray(data) ? data : [])
-      setFailed(false)
+      return Array.isArray(data) ? data : []
     } catch (err) {
-      setFailed(true)
       toastApiError(err, 'Could not load your quiz history')
+      return null
     }
+  }
+  const applyQuizzes = (list: SavedQuiz[] | null) => {
+    if (list) { setQuizzes(list); setFailed(false) } else setFailed(true)
     setLoading(false)
   }
-  useEffect(() => { void load() }, [])
+  useEffect(() => {
+    let cancelled = false
+    fetchQuizzes().then(list => { if (!cancelled) applyQuizzes(list) })
+    return () => { cancelled = true }
+  }, [])
+  const load = async () => { setLoading(true); applyQuizzes(await fetchQuizzes()) }
 
   // Quiz 1 is the first one ever made; the list shows the newest first.
   const numbered = useMemo(
@@ -284,16 +290,20 @@ function QuizDetail({ quiz, number, runId, onOpenRun, onBack, onRetake }: {
 }
 
 function RunResultView({ runId, runNumber }: { runId: string; runNumber: number }) {
-  const [run, setRun] = useState<RunDetail | null>(null)
-  const [loading, setLoading] = useState(true)
+  // The fetched run is stored with its id, so opening another run shows the
+  // spinner again without resetting state inside the effect.
+  const [loaded, setLoaded] = useState<{ id: string; run: RunDetail | null } | null>(null)
+  const loading = loaded?.id !== runId
+  const run = loading ? null : loaded.run
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
     api.get<RunDetail>(`/rag/attempts/${runId}`)
-      .then(({ data }) => { if (!cancelled) setRun(data) })
-      .catch(err => toastApiError(err, 'Could not load this run'))
-      .finally(() => { if (!cancelled) setLoading(false) })
+      .then(({ data }) => { if (!cancelled) setLoaded({ id: runId, run: data }) })
+      .catch(err => {
+        toastApiError(err, 'Could not load this run')
+        if (!cancelled) setLoaded({ id: runId, run: null })
+      })
     return () => { cancelled = true }
   }, [runId])
 

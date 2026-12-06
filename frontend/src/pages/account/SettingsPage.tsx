@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { Eye, EyeOff, KeyRound, Loader2, LogOut, MonitorSmartphone, User as UserIcon } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 
 export default function SettingsPage() {
   const { user, signOut } = useAuth()

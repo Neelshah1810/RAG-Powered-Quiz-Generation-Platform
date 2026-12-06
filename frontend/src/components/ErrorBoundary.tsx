@@ -11,12 +11,13 @@ interface Props {
 
 interface State {
   error: Error | null
+  resetKey?: unknown
 }
 
 export default class ErrorBoundary extends Component<Props, State> {
-  public state: State = { error: null }
+  public state: State = { error: null, resetKey: this.props.resetKey }
 
-  public static getDerivedStateFromError(error: Error): State {
+  public static getDerivedStateFromError(error: Error): Partial<State> {
     return { error }
   }
 
@@ -24,10 +25,10 @@ export default class ErrorBoundary extends Component<Props, State> {
     console.error('Uncaught error:', error, errorInfo)
   }
 
-  public componentDidUpdate(prev: Props) {
-    if (this.state.error && prev.resetKey !== this.props.resetKey) {
-      this.setState({ error: null })
-    }
+  // When resetKey changes (e.g. the route), clear the error.
+  public static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+    if (props.resetKey !== state.resetKey) return { error: null, resetKey: props.resetKey }
+    return null
   }
 
   public render() {

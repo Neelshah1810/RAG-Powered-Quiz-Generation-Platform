@@ -22,14 +22,17 @@ export default function MemberPicker({ selected, onChange, excludeIds = [] }: Pr
   const [courses, setCourses] = useState<ScopeCourse[]>([])
   const [people, setPeople] = useState<DirectoryUser[]>([])
   const [known, setKnown] = useState<Record<string, DirectoryUser>>({})
-  const [loading, setLoading] = useState(true)
+  // Loading = the current search hasn't come back yet (derived, not set in the effect).
+  const searchKey = `${courseId}|${q}`
+  const [loadedKey, setLoadedKey] = useState<string | null>(null)
+  const loading = loadedKey !== searchKey
 
   useEffect(() => {
     api.get('/chat/directory/courses').then(r => setCourses(Array.isArray(r.data) ? r.data : [])).catch(() => {})
   }, [])
 
   useEffect(() => {
-    setLoading(true)
+    const key = `${courseId}|${q}`
     const t = setTimeout(() => {
       api.get('/chat/directory', { params: { q: q || undefined, course_id: courseId || undefined } })
         .then(r => {
@@ -38,7 +41,7 @@ export default function MemberPicker({ selected, onChange, excludeIds = [] }: Pr
           setKnown(k => ({ ...k, ...Object.fromEntries(list.map(u => [u.id, u])) }))
         })
         .catch(() => setPeople([]))
-        .finally(() => setLoading(false))
+        .finally(() => setLoadedKey(key))
     }, 250)
     return () => clearTimeout(t)
   }, [q, courseId])

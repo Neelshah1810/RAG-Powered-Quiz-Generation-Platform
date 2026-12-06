@@ -2,8 +2,8 @@
 // Academix AI — Notice Board Page
 // Filterable notification feed visible to all roles
 // ============================================================
-import { useState, useEffect } from 'react'
-import { useAuth } from '@/contexts/AuthContext'
+import { useState, useEffect, useCallback } from 'react'
+import { useAuth } from '@/contexts/useAuth'
 import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course, Notice } from '@/lib/types'
 import { Bell, ClipboardList, Calendar, Award, AlertCircle, Trash2, X } from 'lucide-react'
@@ -44,7 +44,32 @@ export default function NoticeBoardPage() {
   const canPost = user?.role === 'teacher' || user?.role === 'admin'
   const isAdmin = user?.role === 'admin'
 
-  useEffect(() => { loadNotices() }, [filter])
+  const fetchNotices = useCallback(async () => {
+    try {
+      const params: any = {}
+      if (filter) params.notice_type = filter
+      const { data } = await api.get('/notices/', { params })
+      return { notices: Array.isArray(data?.notices) ? data.notices as Notice[] : [], unread: data?.unread_count || 0 }
+    } catch (err) {
+      toastApiError(err, 'Could not load notices')
+      return null
+    }
+  }, [filter])
+
+  const applyNotices = useCallback((r: Awaited<ReturnType<typeof fetchNotices>>) => {
+    if (r) { setNotices(r.notices); setUnreadCount(r.unread); setLoadError(false) } else setLoadError(true)
+    setLoading(false)
+  }, [])
+
+  // Reload on filter change; a stale response for an old filter is dropped.
+  useEffect(() => {
+    let cancelled = false
+    fetchNotices().then(r => { if (!cancelled) applyNotices(r) })
+    return () => { cancelled = true }
+  }, [fetchNotices, applyNotices])
+
+  const loadNotices = async () => { setLoading(true); applyNotices(await fetchNotices()) }
+
   useEffect(() => {
     if (canPost) {
       // Teachers can only post to courses they teach; admins to any.
@@ -55,21 +80,6 @@ export default function NoticeBoardPage() {
     }
   }, [canPost, isAdmin])
 
-  const loadNotices = async () => {
-    setLoading(true)
-    try {
-      const params: any = {}
-      if (filter) params.notice_type = filter
-      const { data } = await api.get('/notices/', { params })
-      setNotices(Array.isArray(data?.notices) ? data.notices : [])
-      setUnreadCount(data?.unread_count || 0)
-      setLoadError(false)
-    } catch (err) {
-      setLoadError(true)
-      toastApiError(err, 'Could not load notices')
-    }
-    setLoading(false)
-  }
 
   // Marks the whole feed (all types, all pages) — not just what's on screen.
   const markAllRead = async () => {
@@ -154,7 +164,7 @@ export default function NoticeBoardPage() {
         {['', 'announcement', 'assignment', 'grade', 'event', 'admin'].map(f => (
           <button key={f} className={`badge ${filter === f ? 'badge-blue' : 'badge-gray'}`}
             style={{ cursor: 'pointer', padding: '5px 14px' }}
-            onClick={() => setFilter(f)}>
+            onClick={() => { if (f !== filter) setLoading(true); setFilter(f) }}>
             {f || 'All'}
           </button>
         ))}

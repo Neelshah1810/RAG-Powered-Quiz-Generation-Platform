@@ -67,7 +67,8 @@ function MessageItem({
   onReact, onVote, onClosePoll, onDelete, onOpenImage,
 }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
+  // Callback ref kept in state so the picker can anchor to it during render.
+  const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null)
 
   if (m.kind === 'system') {
     return <div className="cx-system">{m.body}</div>
@@ -87,16 +88,16 @@ function MessageItem({
             {initials(m.sender?.full_name)}
           </div>)}
 
-      <div className="cx-bubble-wrap" ref={wrapRef} tabIndex={m.deleted ? undefined : 0}>
+      <div className="cx-bubble-wrap" ref={setWrapEl} tabIndex={m.deleted ? undefined : 0}>
         {!m.deleted && (
           <div className="cx-actions">
             <button aria-label="React" onClick={() => setPickerOpen(o => !o)}><SmilePlus size={16} /></button>
             {canDelete && <button aria-label="Delete" onClick={() => onDelete(m)}><Trash2 size={15} /></button>}
           </div>
         )}
-        {pickerOpen && wrapRef.current && (
+        {pickerOpen && wrapEl && (
           <ReactionPicker
-            anchor={wrapRef.current}
+            anchor={wrapEl}
             alignRight={mine}
             current={myReaction}
             onPick={e => { onReact(m, myReaction === e ? null : e); setPickerOpen(false) }}

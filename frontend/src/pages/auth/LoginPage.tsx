@@ -5,7 +5,7 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import { ArrowLeft, Eye, EyeOff, Mail, KeyRound, Loader2 } from 'lucide-react'
 import BrandLogo from '@/components/common/BrandLogo'
 import api, { toastApiError } from '@/lib/api'

@@ -2,10 +2,10 @@
 // Academix AI — Manage Users Page (Admin)
 // User list with search and 3 role tabs (Admin, Teachers, Students)
 // ============================================================
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import api, { toastApiError } from '@/lib/api'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import type { User } from '@/lib/types'
 import { Plus, Search, Trash2, KeyRound, X } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -23,7 +23,6 @@ export default function ManageUsersPage() {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const { user: me } = useAuth()
-  const requestId = useRef(0)
   const [resetFor, setResetFor] = useState<User | null>(null)
   const [newPassword, setNewPassword] = useState('')
   const [creating, setCreating] = useState(false)
@@ -44,6 +43,7 @@ export default function ManageUsersPage() {
 
   // Sync the URL when the tab changes, so browser back/forward works
   const changeTab = (tab: RoleTab) => {
+    if (tab !== activeTab) setLoading(true)
     setActiveTab(tab)
     setSearchParams(tab === 'admin' ? {} : { tab }, { replace: true })
   }
@@ -63,22 +63,33 @@ export default function ManageUsersPage() {
     return () => clearTimeout(t)
   }, [search])
 
-  useEffect(() => { void loadUsers() }, [activeTab, debouncedSearch])
-
-  const loadUsers = async () => {
-    const id = ++requestId.current
-    setLoading(true)
+  const fetchUsers = useCallback(async (): Promise<User[] | null> => {
     try {
       const params: any = { role: activeTab, limit: 1000 }
       if (debouncedSearch) params.search = debouncedSearch
       const { data } = await api.get('/users/', { params })
-      // A slower, older response must not overwrite newer results.
-      if (id === requestId.current) setUsers(Array.isArray(data) ? data : [])
+      return Array.isArray(data) ? data : []
     } catch (err) {
-      if (id === requestId.current) toastApiError(err, 'Could not load users')
+      toastApiError(err, 'Could not load users')
+      return null
     }
-    if (id === requestId.current) setLoading(false)
-  }
+  }, [activeTab, debouncedSearch])
+
+  const applyUsers = useCallback((list: User[] | null) => {
+    if (list) setUsers(list)
+    setLoading(false)
+  }, [])
+
+  // Reload on tab/search change; a slower, older response never overwrites newer results.
+  useEffect(() => {
+    let cancelled = false
+    fetchUsers().then(list => { if (!cancelled) applyUsers(list) })
+    return () => { cancelled = true }
+  }, [fetchUsers, applyUsers])
+
+  // Reload after an action (create, delete, role change).
+  const loadUsers = async () => { setLoading(true); applyUsers(await fetchUsers()) }
+
 
   const createUser = async () => {
     if (!formEmail.trim() || !formName.trim() || !formPassword) { toast.error('Fill all required fields'); return }

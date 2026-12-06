@@ -11,8 +11,8 @@ import {
   MessageSquarePlus, Paperclip, Plus, Search, Send, Trash2, UserMinus, UserPlus, X,
 } from 'lucide-react'
 import api from '@/lib/api'
-import { useAuth } from '@/contexts/AuthContext'
-import { useChat } from '@/contexts/ChatContext'
+import { useAuth } from '@/contexts/useAuth'
+import { useChat } from '@/contexts/useChat'
 import { errorDetail, formatBytes, initials, messagePreview } from '@/lib/chat'
 import type { ChatAttachment, ChatEvent, ChatGroup, ChatGroupDetail, ChatMessage, PostPolicy } from '@/lib/chat'
 import MessageItem from '@/components/chat/MessageItem'
@@ -214,20 +214,26 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
   // When the latest page was last fetched — attachment URLs are signed for 6 h.
   const fetchedAt = useRef(0)
 
-  const loadLatest = useCallback(async () => {
+  // Latest page of messages; null if it could not be loaded.
+  const fetchLatest = useCallback(async (): Promise<ChatMessage[] | null> => {
     try {
       const { data } = await api.get(`/chat/groups/${group.id}/messages`, { params: { limit: PAGE } })
-      const list: ChatMessage[] = Array.isArray(data) ? data : []
+      return Array.isArray(data) ? data : []
+    } catch (err: any) {
+      if (err?.response?.status === 404) onGroupGone()
+      return null
+    }
+  }, [group.id, onGroupGone])
+
+  const applyLatest = useCallback((list: ChatMessage[] | null) => {
+    if (list) {
       stickToBottom.current = true
       setMessages(list)
       setHasMore(list.length === PAGE)
       fetchedAt.current = Date.now()
-    } catch (err: any) {
-      if (err?.response?.status === 404) onGroupGone()
-    } finally {
-      setLoading(false)
     }
-  }, [group.id, onGroupGone])
+    setLoading(false)
+  }, [])
 
   // After a reconnect: merge the latest page into what's loaded instead of
   // replacing it, so scrolled-up history and the scroll position survive.
@@ -255,12 +261,13 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
   }, [group.id, onGroupGone])
 
   useEffect(() => {
+    let cancelled = false
     setActiveGroup(group.id)
-    void loadLatest()
+    fetchLatest().then(list => { if (!cancelled) applyLatest(list) })
     loadDetail()
     markRead(group.id)
-    return () => setActiveGroup(null)
-  }, [group.id, setActiveGroup, loadLatest, loadDetail, markRead])
+    return () => { cancelled = true; setActiveGroup(null) }
+  }, [group.id, setActiveGroup, fetchLatest, applyLatest, loadDetail, markRead])
 
   // Real-time events for this group.
   useEffect(() => subscribe((e: ChatEvent) => {
@@ -303,11 +310,11 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
       if (document.visibilityState !== 'visible') return
       markRead(group.id)
       // Signed attachment links expire after 6 h; refresh well before that.
-      if (fetchedAt.current && Date.now() - fetchedAt.current > 4 * 3600_000) void loadLatest()
+      if (fetchedAt.current && Date.now() - fetchedAt.current > 4 * 3600_000) void fetchLatest().then(applyLatest)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [group.id, markRead, loadLatest])
+  }, [group.id, markRead, fetchLatest, applyLatest])
 
   // Scroll management: stick to bottom for new messages, keep position when loading older.
   useLayoutEffect(() => {

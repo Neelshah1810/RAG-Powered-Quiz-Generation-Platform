@@ -3,7 +3,7 @@
 // Google Calendar-style month grid with color-coded events
 // ============================================================
 import { useState, useEffect, useCallback } from 'react'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { CalendarEvent, User } from '@/lib/types'
 import { ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Loader2 } from 'lucide-react'
@@ -108,23 +108,34 @@ export default function SchedulerPage() {
     api.get('/users/staff').then(r => setStaffList(Array.isArray(r.data) ? r.data : [])).catch(() => {})
   }, [])
 
-  const loadEvents = useCallback(async () => {
-    setLoading(true)
+  const fetchEvents = useCallback(async () => {
     try {
       // Fetch the whole visible grid (it includes days of the adjacent months).
       const start = startOfWeek(startOfMonth(currentMonth), { weekStartsOn: 0 }).toISOString()
       const end = endOfWeek(endOfMonth(currentMonth), { weekStartsOn: 0 }).toISOString()
       const { data } = await api.get('/scheduler/events', { params: { start_date: start, end_date: end } })
-      setEvents(Array.isArray(data) ? data : [])
-      setLoadError(false)
+      return Array.isArray(data) ? data as CalendarEvent[] : []
     } catch (err) {
-      setLoadError(true)
       toastApiError(err, 'Could not load events')
+      return null
     }
-    setLoading(false)
   }, [currentMonth])
 
-  useEffect(() => { void loadEvents() }, [loadEvents])
+  const applyEvents = useCallback((list: CalendarEvent[] | null) => {
+    if (list) { setEvents(list); setLoadError(false) } else setLoadError(true)
+    setLoading(false)
+  }, [])
+
+  // Reload when the month changes; a slow response for a previous month is dropped.
+  useEffect(() => {
+    let cancelled = false
+    fetchEvents().then(list => { if (!cancelled) applyEvents(list) })
+    return () => { cancelled = true }
+  }, [fetchEvents, applyEvents])
+
+  const loadEvents = async () => { setLoading(true); applyEvents(await fetchEvents()) }
+  // Changing month refetches (via the effect); show the spinner meanwhile.
+  const goToMonth = (d: Date) => { setLoading(true); setCurrentMonth(d) }
 
   const toLocalInput = (iso: string) => format(new Date(iso), "yyyy-MM-dd'T'HH:mm")
 
@@ -321,17 +332,17 @@ export default function SchedulerPage() {
       {/* Month Navigation */}
       <div className="flex-between" style={{ marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button className="btn btn-ghost btn-icon" onClick={() => setCurrentMonth(subMonths(currentMonth, 1))}>
+          <button className="btn btn-ghost btn-icon" onClick={() => goToMonth(subMonths(currentMonth, 1))}>
             <ChevronLeft size={20} />
           </button>
           <h2 style={{ fontSize: 20, minWidth: 'min(200px, 40vw)', textAlign: 'center' }}>
             {format(currentMonth, 'MMMM yyyy')}
           </h2>
-          <button className="btn btn-ghost btn-icon" onClick={() => setCurrentMonth(addMonths(currentMonth, 1))}>
+          <button className="btn btn-ghost btn-icon" onClick={() => goToMonth(addMonths(currentMonth, 1))}>
             <ChevronRight size={20} />
           </button>
         </div>
-        <button className="btn btn-secondary" onClick={() => setCurrentMonth(new Date())}>Today</button>
+        <button className="btn btn-secondary" onClick={() => goToMonth(new Date())}>Today</button>
       </div>
 
       {loadError && !loading && (

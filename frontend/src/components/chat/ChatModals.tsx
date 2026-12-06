@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { Loader2, Megaphone, MessagesSquare, Plus, Search, Trash2, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 import api, { cachedGet } from '@/lib/api'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import MemberPicker from './MemberPicker'
 import { errorDetail, initials } from '@/lib/chat'
 import type { ChatGroupDetail, PostPolicy } from '@/lib/chat'
@@ -39,16 +39,16 @@ interface Contact { id: string; full_name: string; email?: string; role: string 
 export function NewDirectChatModal({ onClose, onOpened }: { onClose: () => void; onOpened: (g: ChatGroupDetail) => void }) {
   const [q, setQ] = useState('')
   const [contacts, setContacts] = useState<Contact[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loadedQ, setLoadedQ] = useState<string | null>(null)
+  const loading = loadedQ !== q
   const [opening, setOpening] = useState<string | null>(null)
 
   useEffect(() => {
-    setLoading(true)
     const t = setTimeout(() => {
       api.get('/chat/direct/contacts', { params: { q } })
         .then(r => setContacts(Array.isArray(r.data) ? r.data : []))
         .catch(() => setContacts([]))
-        .finally(() => setLoading(false))
+        .finally(() => setLoadedQ(q))
     }, 200)
     return () => clearTimeout(t)
   }, [q])
