@@ -1220,6 +1220,86 @@ async def list_quiz_attempts(
     return attempts
 
 
+@router.get("/quiz-history")
+async def quiz_history(
+    course_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: CurrentUser = Depends(require_role("student")),
+):
+    """
+    The student's saved quizzes, newest first, each with every submitted
+    attempt (date/time and score) so a quiz can be retaken and progress
+    compared. Two queries regardless of how many quizzes/attempts there are.
+    """
+    supabase = get_supabase_admin()
+    query = (
+        supabase.table("generated_sets")
+        .select("id, course_id, exam_type, topic_tags, difficulty, status, total_questions, total_marks, "
+                "generation_config, created_at, courses(name, code)")
+        .eq("requested_by", current_user.id)
+        .eq("mode", "quiz_generation")
+        .eq("status", "draft")  # finished sets only (not generating/failed)
+        .order("created_at", desc=True)
+        .limit(limit)
+    )
+    if course_id:
+        query = query.eq("course_id", course_id)
+    sets = query.execute().data or []
+    if not sets:
+        return []
+
+    attempts = (
+        supabase.table("student_quiz_attempts")
+        .select("id, set_id, score, total_marks, auto_graded_marks, started_at, submitted_at, status, time_spent_seconds")
+        .eq("student_id", current_user.id)
+        .in_("set_id", [row["id"] for row in sets])
+        .eq("status", "submitted")
+        .order("submitted_at", desc=True)
+        .execute()
+        .data
+        or []
+    )
+    by_set: dict[str, list[dict]] = {}
+    for attempt in attempts:
+        by_set.setdefault(attempt["set_id"], []).append(attempt)
+
+    history = []
+    for row in sets:
+        config = row.get("generation_config") or {}
+        course = row.pop("courses", None) or {}
+        tries = by_set.get(row["id"], [])
+        scored = [a for a in tries if a.get("auto_graded_marks")]
+        best = max(scored, key=lambda a: (a.get("score") or 0) / max(a["auto_graded_marks"], 1), default=None)
+        history.append({
+            "id": row["id"],
+            "course_id": row["course_id"],
+            "course_name": course.get("name"),
+            "course_code": course.get("code"),
+            "quiz_kind": config.get("quiz_kind") or ("internal" if row.get("exam_type") == "internal"
+                                                      else "external" if row.get("exam_type") == "external" else "normal"),
+            "follows_paper_style": bool(config.get("follows_paper_style")),
+            "topic_tags": row.get("topic_tags") or [],
+            "prompt": config.get("prompt"),
+            "difficulty": row.get("difficulty"),
+            "total_questions": row.get("total_questions") or 0,
+            "total_marks": row.get("total_marks"),
+            "created_at": row.get("created_at"),
+            "attempt_count": len(tries),
+            "best_attempt_id": best["id"] if best else None,
+            "attempts": [{
+                "id": a["id"],
+                "submitted_at": a.get("submitted_at"),
+                "started_at": a.get("started_at"),
+                "score": a.get("score"),
+                # score is out of the auto-marked questions; written answers are self-checked
+                "auto_graded_marks": a.get("auto_graded_marks"),
+                "total_marks": a.get("total_marks"),
+                "time_spent_seconds": a.get("time_spent_seconds"),
+            } for a in tries],
+        })
+    return history
+
+
 @router.get("/attempts/{attempt_id}", response_model=QuizAttemptResponse)
 async def get_quiz_attempt(
     attempt_id: str,

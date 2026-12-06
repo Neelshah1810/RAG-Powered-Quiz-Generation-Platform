@@ -1247,3 +1247,19 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
   font-size: 14px;
 }
 @media (max-width: 560px) { .quiz-kind-switch { grid-template-columns: 1fr; } }
+
+/* ── Quiz history panel ── */
+.history-overlay { position: fixed; inset: 0; background: rgba(17,24,39,.32); z-index: 499; animation: fadeIn .18s ease; }
+.history-panel { width: min(460px, 100vw); display: flex; flex-direction: column; padding: 0; }
+.history-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 20px; border-bottom: 1px solid var(--color-border); }
+.history-body { flex: 1; overflow-y: auto; padding: 16px 20px; }
+.history-card { border: 1px solid var(--color-border); border-radius: 12px; padding: 14px; background: var(--color-surface); }
+.history-attempts { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.history-attempts li { display: grid; grid-template-columns: 72px 1fr auto auto; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 8px; background: var(--color-surface-2); }
+.quiz-review-banner { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; background: #fef7e0; border: 1px solid #f6dd94; font-size: 13.5px; }
+@media (max-width: 560px) { .history-attempts li { grid-template-columns: 1fr auto; } }
+
+/* Quiz page header: wrap the course picker + actions instead of overflowing. */
+.quiz-chat-header-bar { flex-wrap: wrap; gap: 12px; }
+.quiz-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.quiz-header-actions select { max-width: 220px; text-overflow: ellipsis; }
