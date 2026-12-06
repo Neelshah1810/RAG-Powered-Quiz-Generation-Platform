@@ -108,7 +108,31 @@ expiration, 1 hour by default). The backend only delivers them, so no extra tabl
 Requests are throttled to one code per address every 45 s and six per hour, and unknown
 addresses get the same reply as real ones.
 
-Set these in `backend/.env` (and in Railway's backend variables):
+Mail is sent from the Gmail account in `SMTP_USER`, through one of two transports.
+
+**Gmail API (HTTPS).** Required on Railway, which blocks outbound SMTP on its lower plans
+(the symptom is `[Errno 101] Network is unreachable` in the logs). Set:
+
+```
+SMTP_USER=you@gmail.com
+GMAIL_CLIENT_ID=<OAuth client id>
+GMAIL_CLIENT_SECRET=<OAuth client secret>
+GMAIL_REFRESH_TOKEN=<printed by scripts/gmail_auth.py>
+EMAIL_FROM_NAME=Academix AI
+```
+
+One-time setup, signed in to Google Cloud as anyone:
+
+1. Create a project at console.cloud.google.com and enable the **Gmail API**.
+2. **OAuth consent screen**: External, add the `gmail.send` scope, then **Publish app**
+   so it is "In production". In "Testing", Google expires refresh tokens after 7 days.
+3. **Credentials → Create OAuth client ID → Desktop app**. Put its id and secret in
+   `backend/.env` as `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`.
+4. Run `cd backend && python -m scripts.gmail_auth`, sign in as the sending Gmail account,
+   and allow it (click *Advanced → Go to …* on the "unverified app" warning; it is your own
+   app). Copy the printed `GMAIL_REFRESH_TOKEN` into `backend/.env` and Railway.
+
+**SMTP.** Used when the `GMAIL_*` values are empty, e.g. locally:
 
 ```
 SMTP_HOST=smtp.gmail.com
@@ -120,6 +144,7 @@ EMAIL_FROM_NAME=Academix AI
 
 `SMTP_PASSWORD` must be a Google **App Password** (myaccount.google.com/apppasswords, which
 needs 2-Step Verification), not the normal Gmail password.
+When both are configured the Gmail API is used.
 Set the public app URL in `FRONTEND_URL` so links and the logo in emails work.
 
 API: `POST /api/auth/email-code {email}` and `POST /api/auth/password-reset {email}`.

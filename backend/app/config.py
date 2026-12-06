@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -112,10 +112,17 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 50
 
     # ── Application ─────────────────────────────────────────────────────────
-    # --- Email (Gmail SMTP) ---
+    # --- Email (Gmail) ---
     # Sign-in codes, password resets, invitations and notice emails are sent
-    # FROM SMTP_USER. For Gmail: smtp.gmail.com, port 587, and a Google App
-    # Password (myaccount.google.com/apppasswords; needs 2-Step Verification).
+    # FROM the Gmail address in SMTP_USER, by one of two transports:
+    #  * Gmail API over HTTPS (preferred; works on hosts that block SMTP, such
+    #    as Railway's lower plans): set the three GMAIL_* values below.
+    #    Get the refresh token once with `python -m scripts.gmail_auth`.
+    #  * SMTP: smtp.gmail.com, port 587, and a Google App Password
+    #    (myaccount.google.com/apppasswords; needs 2-Step Verification).
+    GMAIL_CLIENT_ID: str = ""
+    GMAIL_CLIENT_SECRET: str = ""
+    GMAIL_REFRESH_TOKEN: str = ""
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
@@ -144,6 +151,15 @@ class Settings(BaseSettings):
     # Pre-load the embedding model during startup so the first generation
     # request isn't paying the load cost. Turn off for fast test boots.
     PRELOAD_EMBEDDING_MODEL: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_whitespace(cls, data: object) -> object:
+        # Values pasted into a hosting dashboard often carry a stray space or
+        # newline ("false " would otherwise fail to parse as a boolean).
+        if isinstance(data, dict):
+            return {k: v.strip() if isinstance(v, str) else v for k, v in data.items()}
+        return data
 
     @field_validator("EMBEDDING_PROVIDER")
     @classmethod
