@@ -50,10 +50,10 @@ export default function TeacherDashboard() {
       <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Manual Paper Style Entry */}
         <div
-          className="card"
+          className="card hero-art"
           style={{
             padding: 24,
-            background: 'linear-gradient(135deg, #AB47BC, #7B1FA2)',
+            background: 'linear-gradient(135deg, #9C3FC0, #5E1890)',
             color: 'white',
           }}
         >

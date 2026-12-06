@@ -546,7 +546,7 @@ export default function CoursePage() {
   return (
     <div>
       {/* Banner */}
-      <div style={{
+      <div className="banner-art" style={{
         background: course?.banner_color || '#4285F4',
         borderRadius: 12,
         padding: '24px 28px',

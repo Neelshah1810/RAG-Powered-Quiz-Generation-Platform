@@ -70,7 +70,7 @@ export default function ClassroomPage() {
               onClick={() => navigate(`/classroom/${course.id}`)}
             >
               <div
-                className="course-card-banner"
+                className="course-card-banner banner-art"
                 style={{ background: course.banner_color }}
               >
                 <div>

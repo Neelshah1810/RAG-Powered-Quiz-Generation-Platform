@@ -3,12 +3,14 @@
 // ============================================================
 import { useState } from 'react'
 import toast from 'react-hot-toast'
-import { Building2, Calendar, Loader2, Mail, Phone, Save, Shield, User as UserIcon } from 'lucide-react'
+import { Building2, Calendar, Loader2, Mail, Pencil, Phone, Save, Shield, User as UserIcon } from 'lucide-react'
 import { format } from 'date-fns'
 import api from '@/lib/api'
 import { useAuth } from '@/contexts/useAuth'
 import { errorDetail, initials } from '@/lib/chat'
 import BrandLogo from '@/components/common/BrandLogo'
+import UserAvatar from '@/components/common/UserAvatar'
+import AvatarPicker from '@/components/common/AvatarPicker'
 
 const ROLE_COLOR: Record<string, string> = { admin: '#C62828', teacher: '#7B1FA2', student: '#1565C0' }
 
@@ -18,6 +20,7 @@ export default function ProfilePage() {
   const [department, setDepartment] = useState(user?.department || '')
   const [phone, setPhone] = useState(user?.phone || '')
   const [saving, setSaving] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   // Reset the form when the signed-in profile changes (React's
   // "adjust state while rendering" pattern instead of an effect).
@@ -51,6 +54,18 @@ export default function ProfilePage() {
     }
   }
 
+  const saveAvatar = async (value: string) => {
+    try {
+      await api.patch('/auth/me', { avatar_url: value })
+      await refreshProfile()
+      toast.success('Profile picture updated')
+      setPickerOpen(false)
+    } catch (err: any) {
+      const s = err?.response?.status
+      if (!(s === 403 || (s && s >= 500))) toast.error(errorDetail(err, 'Could not update profile picture'))
+    }
+  }
+
   return (
     <div style={{ maxWidth: 820, margin: '0 auto' }}>
       <div className="page-header">
@@ -61,12 +76,17 @@ export default function ProfilePage() {
       </div>
 
       <div className="card" style={{ padding: 0, overflow: 'hidden', marginBottom: 24 }}>
-        <div style={{ background: 'linear-gradient(135deg, #1A237E, #283593)', height: 96, position: 'relative' }}>
+        <div className="profile-banner" style={{ background: 'linear-gradient(135deg, #1A237E, #283593)', height: 96, position: 'relative', overflow: 'hidden' }}>
           <BrandLogo size={56} style={{ position: 'absolute', right: 20, top: 20, border: '2px solid #fff' }} />
         </div>
         <div style={{ padding: '0 24px 24px', display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginTop: -40, position: 'relative' }}>
-          <div className="avatar" style={{ width: 88, height: 88, fontSize: 32, border: '4px solid var(--color-surface)', background: ROLE_COLOR[user.role] }}>
-            {initials(user.full_name)}
+          <div className="profile-avatar-wrap">
+            <UserAvatar avatarUrl={user.avatar_url} fallback={initials(user.full_name)} size={88} fontSize={32}
+              background={ROLE_COLOR[user.role]} style={{ border: '4px solid var(--color-surface)' }} />
+            <button type="button" className="profile-avatar-edit" onClick={() => setPickerOpen(true)}
+              title="Change profile picture" aria-label="Change profile picture">
+              <Pencil size={14} />
+            </button>
           </div>
           <div style={{ flex: 1, minWidth: 200, paddingBottom: 6, paddingTop: 44 }}>
             <div style={{ fontSize: 20, fontWeight: 700 }}>{user.full_name}</div>
@@ -114,6 +134,10 @@ export default function ProfilePage() {
           </button>
         </div>
       </div>
+      {pickerOpen && (
+        <AvatarPicker current={user.avatar_url} initials={initials(user.full_name)} initialsColor={ROLE_COLOR[user.role]} role={user.role}
+          onClose={() => setPickerOpen(false)} onSave={saveAvatar} />
+      )}
     </div>
   )
 }
