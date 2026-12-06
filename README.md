@@ -92,9 +92,9 @@ Run the backend and frontend as two services.
 
 If `VITE_API_URL` is missing or wrong, API calls hit the frontend itself and get `index.html` back; the app now rejects that and logs `Expected JSON ... but got HTML` in the browser console.
 
-## Email (Resend)
+## Email (Gmail)
 
-Academix AI emails people through [Resend](https://resend.com):
+Academix AI emails people from a Gmail account (free; Gmail allows about 500 emails a day):
 
 | Email | When |
 |---|---|
@@ -108,10 +108,18 @@ expiration, 1 hour by default). The backend only delivers them, so no extra tabl
 Requests are throttled to one code per address every 45 s and six per hour, and unknown
 addresses get the same reply as real ones.
 
-Set `RESEND_API_KEY` and `EMAIL_FROM` in `backend/.env` (and in Railway's backend variables).
-**`onboarding@resend.dev` is Resend's test sender and only delivers to the Resend account
-owner's address.** To email students and teachers, verify your domain at
-resend.com/domains and set `EMAIL_FROM="Academix AI <noreply@your-domain>"`.
+Set these in `backend/.env` (and in Railway's backend variables):
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=you@gmail.com
+SMTP_PASSWORD=<16-character Google App Password>
+EMAIL_FROM_NAME=Academix AI
+```
+
+`SMTP_PASSWORD` must be a Google **App Password** (myaccount.google.com/apppasswords, which
+needs 2-Step Verification), not the normal Gmail password.
 Set the public app URL in `FRONTEND_URL` so links and the logo in emails work.
 
 API: `POST /api/auth/email-code {email}` and `POST /api/auth/password-reset {email}`.

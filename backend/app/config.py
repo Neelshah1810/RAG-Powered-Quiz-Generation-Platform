@@ -112,12 +112,15 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 50
 
     # ── Application ─────────────────────────────────────────────────────────
-    # --- Email (Resend) ---
-    # Sign-in codes, password resets, invitations and notice emails.
-    # onboarding@resend.dev only delivers to the Resend account owner; verify a
-    # domain at resend.com/domains to email everyone.
-    RESEND_API_KEY: str = ""
-    EMAIL_FROM: str = "Academix AI <onboarding@resend.dev>"
+    # --- Email (Gmail SMTP) ---
+    # Sign-in codes, password resets, invitations and notice emails are sent
+    # FROM SMTP_USER. For Gmail: smtp.gmail.com, port 587, and a Google App
+    # Password (myaccount.google.com/apppasswords; needs 2-Step Verification).
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    EMAIL_FROM_NAME: str = "Academix AI"
     # Must match Supabase Auth's "Email OTP expiration" (default 3600 s).
     EMAIL_OTP_EXPIRY_MINUTES: int = 60
     # "all": email every notice. "flagged": only notices posted with send_email.

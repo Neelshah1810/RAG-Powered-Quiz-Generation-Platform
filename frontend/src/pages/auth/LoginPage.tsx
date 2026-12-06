@@ -1,7 +1,7 @@
 // ============================================================
 // Academix AI — Login Page
 // Password sign-in, passwordless email-code sign-in, and password reset.
-// Codes are emailed by the backend (Resend) and verified with Supabase.
+// Codes are emailed by the backend (Gmail) and verified with Supabase.
 // ============================================================
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'

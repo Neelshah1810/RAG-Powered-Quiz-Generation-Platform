@@ -10,7 +10,7 @@ everyone:
                              confirmations).
   * neither set            → institute-wide, filtered by `target_roles`.
 
-Every notice is also emailed (Resend) to the people who can see it, on a
+Every notice is also emailed (Gmail) to the people who can see it, on a
 background thread — see `app/services/email_service.py`. Set EMAIL_NOTICES to
 "flagged" to email only notices created with send_email=True.
 """

@@ -1,5 +1,5 @@
 """
-Academix AI — Transactional email via Resend (https://resend.com).
+Academix AI — Transactional email via Gmail (SMTP).
 
 Used for:
   * sign-in codes (passwordless login),
@@ -7,41 +7,40 @@ Used for:
   * account invitations when an admin adds a student or teacher,
   * an email copy of every Notice Board notification.
 
-Configure in backend/.env:
+Mail is sent *from* the Gmail account in SMTP_USER. Configure in backend/.env:
 
-    RESEND_API_KEY=re_...
-    EMAIL_FROM="Academix AI <onboarding@resend.dev>"
+    SMTP_HOST=smtp.gmail.com
+    SMTP_PORT=587
+    SMTP_USER=you@gmail.com
+    SMTP_PASSWORD=<16-character Google App Password>
+    EMAIL_FROM_NAME=Academix AI
 
-`onboarding@resend.dev` is Resend's shared test sender: it only delivers to the
-email address that owns the Resend account. To email students and teachers,
-verify your domain at resend.com/domains and set EMAIL_FROM to an address on it
-(e.g. "Academix AI <noreply@your-college.edu>").
+The password must be a Google App Password (myaccount.google.com/apppasswords,
+which needs 2-Step Verification on), not the normal Gmail password. Any other
+SMTP server works the same way.
 
-When RESEND_API_KEY is empty this module is a logged no-op. The in-app Notice
+When SMTP is not configured this module is a logged no-op. The in-app Notice
 Board is the surface the product depends on; email is a copy.
 
 Notification fan-out runs on a small background pool so posting a notice never
-waits on the email provider. Sign-in and reset codes are sent inline so the
-user hears straight away if delivery failed.
+waits on Gmail. Sign-in and reset codes are sent inline so the user hears
+straight away if delivery failed.
 """
 
 from __future__ import annotations
 
 import logging
+import smtplib
 from concurrent.futures import ThreadPoolExecutor
+from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Any, Callable, Optional
-
-import httpx
 
 from app.config import get_settings
 from app.database import get_supabase_admin
 from app.services import email_templates
 
 logger = logging.getLogger(__name__)
-
-RESEND_URL = "https://api.resend.com/emails"
-RESEND_BATCH_URL = "https://api.resend.com/emails/batch"
-BATCH_SIZE = 100  # Resend's per-request ceiling for /emails/batch
 
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="email")
 
@@ -51,32 +50,53 @@ class EmailError(RuntimeError):
 
 
 def is_configured() -> bool:
-    return bool(get_settings().RESEND_API_KEY.strip())
+    st = get_settings()
+    return bool(st.SMTP_HOST.strip() and st.SMTP_USER.strip() and st.SMTP_PASSWORD.strip())
 
 
-def _headers() -> dict[str, str]:
-    return {
-        "Authorization": f"Bearer {get_settings().RESEND_API_KEY.strip()}",
-        "Content-Type": "application/json",
-    }
+def _sender() -> str:
+    # Gmail rewrites any other From address to the signed-in account, so always
+    # send as that account, with a friendly display name.
+    st = get_settings()
+    return formataddr((st.EMAIL_FROM_NAME.strip() or st.APP_NAME, st.SMTP_USER.strip()))
 
 
 def _message(to: str, subject: str, html: str, text: str, tag: str) -> dict[str, Any]:
-    return {
-        "from": get_settings().EMAIL_FROM,
-        "to": [to],
-        "subject": subject,
-        "html": html,
-        "text": text,
-        "tags": [{"name": "category", "value": tag}],
-    }
+    return {"from": _sender(), "to": to, "subject": subject, "html": html, "text": text, "tag": tag}
 
 
-def _explain(response: httpx.Response) -> str:
+def _smtp_send(messages: list[dict[str, Any]]) -> int:
+    """Send messages over one SMTP connection. Returns how many were accepted."""
+    st = get_settings()
+    sent = 0
     try:
-        return response.json().get("message") or response.text
-    except ValueError:
-        return response.text
+        if st.SMTP_PORT == 465:
+            server: smtplib.SMTP = smtplib.SMTP_SSL(st.SMTP_HOST, st.SMTP_PORT, timeout=20)
+        else:
+            server = smtplib.SMTP(st.SMTP_HOST, st.SMTP_PORT, timeout=20)
+            server.starttls()
+        with server:
+            # App Passwords are shown with spaces; Gmail wants them without.
+            server.login(st.SMTP_USER.strip(), st.SMTP_PASSWORD.replace(" ", ""))
+            for msg in messages:
+                mail = EmailMessage()
+                mail["Subject"] = msg["subject"]
+                mail["From"] = msg["from"]
+                mail["To"] = msg["to"]
+                mail.set_content(msg["text"])
+                mail.add_alternative(msg["html"], subtype="html")
+                try:
+                    server.send_message(mail)
+                    sent += 1
+                except smtplib.SMTPException as exc:
+                    logger.warning("SMTP refused %s: %s", msg["to"], exc)
+    except smtplib.SMTPAuthenticationError as exc:
+        logger.error("SMTP login failed for %s (Gmail needs an App Password): %s", st.SMTP_USER, exc)
+        raise EmailError("The email account's login was rejected. Check the SMTP settings.") from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        logger.error("SMTP delivery failed: %s", exc)
+        raise EmailError("The email service is unreachable. Please try again in a minute.") from exc
+    return sent
 
 
 def send(to: str, subject: str, html: str, text: str, *, tag: str = "transactional") -> bool:
@@ -84,52 +104,23 @@ def send(to: str, subject: str, html: str, text: str, *, tag: str = "transaction
     if not is_configured():
         logger.info("Email not configured; would have sent %r to %s", subject, to)
         return False
-    try:
-        response = httpx.post(RESEND_URL, headers=_headers(),
-                              json=_message(to, subject, html, text, tag), timeout=15)
-    except httpx.HTTPError as exc:
-        logger.error("Resend unreachable sending %r: %s", subject, exc)
-        raise EmailError("The email service is unreachable. Please try again in a minute.") from exc
-    if response.status_code >= 400:
-        reason = _explain(response)
-        logger.error("Resend rejected %r to %s (%s): %s", subject, to, response.status_code, reason)
+    if not _smtp_send([_message(to, subject, html, text, tag)]):
         raise EmailError("We couldn't send the email right now. Please try again shortly.")
     logger.info("Emailed %r to %s", subject, to)
     return True
 
 
 def send_many(messages: list[dict[str, Any]]) -> int:
-    """Send personalised messages through Resend's batch API. Never raises."""
+    """Send personalised messages over one connection. Never raises."""
     if not messages:
         return 0
     if not is_configured():
         logger.info("Email not configured; skipping %d message(s)", len(messages))
         return 0
-    sent = 0
-    for start in range(0, len(messages), BATCH_SIZE):
-        chunk = messages[start:start + BATCH_SIZE]
-        try:
-            response = httpx.post(RESEND_BATCH_URL, headers=_headers(), json=chunk, timeout=30)
-        except httpx.HTTPError as exc:
-            logger.error("Resend unreachable for a batch of %d: %s", len(chunk), exc)
-            continue
-        if response.status_code >= 400:
-            # A batch is all-or-nothing. With the shared test sender the usual
-            # cause is a recipient other than the account owner; fall back to
-            # one-by-one so the deliverable messages still go out.
-            logger.warning("Resend batch rejected (%s): %s; retrying individually",
-                           response.status_code, _explain(response))
-            for msg in chunk:
-                try:
-                    r = httpx.post(RESEND_URL, headers=_headers(), json=msg, timeout=15)
-                    if r.status_code < 400:
-                        sent += 1
-                    else:
-                        logger.info("Resend skipped %s: %s", msg["to"][0], _explain(r))
-                except httpx.HTTPError as exc:
-                    logger.error("Resend unreachable for %s: %s", msg["to"][0], exc)
-            continue
-        sent += len(chunk)
+    try:
+        sent = _smtp_send(messages)
+    except EmailError:
+        return 0
     logger.info("Emailed %d of %d message(s)", sent, len(messages))
     return sent
 
