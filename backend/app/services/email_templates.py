@@ -62,7 +62,7 @@ def _logo() -> str:
             f'style="display:block;border:0;border-radius:50%;background:#fff;">'
         )
     return (
-        f'<div style="width:44px;height:44px;border-radius:12px;background:#ffffff;'
+        f'<div style="width:44px;height:44px;border-radius:12px;background:{SOFT};'
         f'color:{BRAND};font:700 20px/44px {FONT};text-align:center;">A</div>'
     )
 
@@ -77,22 +77,31 @@ def _layout(*, preheader: str, body: str, footer_note: str) -> str:
 <meta name="color-scheme" content="light">
 <meta name="supported-color-schemes" content="light">
 <title>{app}</title>
+<style>
+  @media only screen and (max-width: 480px) {{
+    .ax-outer {{ padding: 16px 8px !important; }}
+    .ax-head {{ padding: 18px 18px !important; }}
+    .ax-body {{ padding: 24px 18px 22px !important; }}
+    .ax-code {{ font-size: 28px !important; letter-spacing: 3px !important; }}
+    .ax-sub {{ display: none !important; }}
+  }}
+</style>
 </head>
 <body style="margin:0;padding:0;background:{PAGE};-webkit-text-size-adjust:100%;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">{_e(preheader)}&#8203;&nbsp;&#8203;&nbsp;&#8203;&nbsp;</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{PAGE};">
-  <tr><td align="center" style="padding:32px 16px;">
+  <tr><td align="center" class="ax-outer" style="padding:32px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
-      <tr><td style="background:linear-gradient(135deg,{BRAND} 0%,{BRAND_DARK} 100%);background-color:{BRAND};border-radius:16px 16px 0 0;padding:22px 28px;">
+      <tr><td class="ax-head" style="background:#ffffff;border:1px solid {LINE};border-top:4px solid {BRAND};border-bottom:1px solid {LINE};border-radius:16px 16px 0 0;padding:20px 28px;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
           <td style="vertical-align:middle;">{_logo()}</td>
           <td style="vertical-align:middle;padding-left:14px;">
-            <div style="font:700 18px/1.2 {FONT};color:#ffffff;">{app}</div>
-            <div style="font:400 12.5px/1.4 {FONT};color:#d2e3fc;">SESTECH &middot; School of Emerging Science and Technology</div>
+            <div style="font:700 18px/1.2 {FONT};color:{BRAND};">{app}</div>
+            <div class="ax-sub" style="font:400 12.5px/1.4 {FONT};color:{MUTED};">SESTECH &middot; School of Emerging Science and Technology</div>
           </td>
         </tr></table>
       </td></tr>
-      <tr><td style="background:#ffffff;border:1px solid {LINE};border-top:0;border-radius:0 0 16px 16px;padding:32px 28px 28px;font:400 15px/1.6 {FONT};color:{INK};">
+      <tr><td class="ax-body" style="background:#ffffff;border:1px solid {LINE};border-top:0;border-radius:0 0 16px 16px;padding:32px 28px 28px;font:400 15px/1.6 {FONT};color:{INK};">
         {body}
       </td></tr>
       <tr><td style="padding:20px 12px 0;text-align:center;font:400 12px/1.6 {FONT};color:{MUTED};">
@@ -117,12 +126,13 @@ def _button(label: str, url: str) -> str:
 
 
 def _code_box(code: str) -> str:
-    spaced = "&thinsp;".join(_e(c) for c in code)
+    half = (len(code) + 1) // 2
+    grouped = f"{_e(code[:half])}&nbsp;&nbsp;{_e(code[half:])}" if len(code) > 6 else _e(code)
     return (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0;"><tr>'
         f'<td align="center" style="background:{SOFT};border:1px dashed #aecbfa;border-radius:12px;padding:20px 12px;">'
         f'<div style="font:500 12px/1 {FONT};letter-spacing:.08em;text-transform:uppercase;color:{MUTED};margin-bottom:10px;">Your code</div>'
-        f"<div style=\"font:700 34px/1.1 'SFMono-Regular',Menlo,Consolas,monospace;letter-spacing:.18em;color:{INK};\">{spaced}</div>"
+        f"<div class=\"ax-code\" style=\"font:700 32px/1.1 'SFMono-Regular',Menlo,Consolas,monospace;letter-spacing:5px;white-space:nowrap;color:{INK};\">{grouped}</div>"
         f"</td></tr></table>"
     )
 
