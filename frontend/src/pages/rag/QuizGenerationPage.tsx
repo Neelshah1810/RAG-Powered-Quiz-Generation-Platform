@@ -10,6 +10,7 @@ import {
   History, X, Eye, Trophy, Clock, Loader2
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import { useLocation, useNavigate } from 'react-router-dom'
 import MarkdownRenderer from '@/components/common/MarkdownRenderer'
 import MindmapView, { type MindmapNode, type MindmapViewHandle } from '@/components/common/MindmapView'
 
@@ -28,47 +29,6 @@ const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 
 // Question types the server marks automatically; the rest are self-checked.
 const AUTO_MARKED = new Set(['mcq', 'true_false', 'fill_blank'])
-
-interface QuizHistoryAttempt {
-  id: string
-  submitted_at: string | null
-  score: number | null
-  auto_graded_marks: number | null
-  total_marks: number | null
-}
-
-interface QuizHistoryItem {
-  id: string
-  course_id: string
-  course_name?: string | null
-  course_code?: string | null
-  quiz_kind: 'normal' | 'internal' | 'external'
-  follows_paper_style: boolean
-  topic_tags: string[]
-  prompt?: string | null
-  difficulty?: string | null
-  total_questions: number
-  total_marks?: number | null
-  created_at: string
-  attempt_count: number
-  best_attempt_id?: string | null
-  attempts: QuizHistoryAttempt[]
-}
-
-function historyTitle(item: QuizHistoryItem): string {
-  const kind = item.follows_paper_style
-    ? `${item.quiz_kind === 'internal' ? 'Internal' : 'External'} paper`
-    : 'Practice quiz'
-  const topic = item.topic_tags.filter(Boolean).join(', ')
-  return topic ? `${kind} · ${topic}` : kind
-}
-
-function attemptScore(a: QuizHistoryAttempt): { label: string; pct: number | null } {
-  if (!a.auto_graded_marks) return { label: 'Self-check', pct: null }
-  const score = a.score ?? 0
-  const pct = Math.round((score / a.auto_graded_marks) * 100)
-  return { label: `${score} / ${a.auto_graded_marks}`, pct }
-}
 
 const formatWhen = (iso?: string | null) => (iso ? format(new Date(iso), "d MMM yyyy, h:mm a") : '—')
 
@@ -102,6 +62,9 @@ export default function QuizGenerationPage() {
   const [paperLookup, setPaperLookup] = useState<BlueprintLookup | null>(null)
   const [paperLoading, setPaperLoading] = useState(false)
 
+  const navigate = useNavigate()
+  const location = useLocation()
+
   // Quiz attempt states
   // Answers per quiz message (the same quiz can appear twice when retaken).
   const [answers, setAnswers] = useState<Record<string, Record<string, string>>>({})
@@ -109,11 +72,6 @@ export default function QuizGenerationPage() {
   const setAnswer = (msgId: string, qid: string, value: string) =>
     setAnswers(prev => ({ ...prev, [msgId]: { ...(prev[msgId] || {}), [qid]: value } }))
 
-  // Quiz history panel
-  const [showHistory, setShowHistory] = useState(false)
-  const [history, setHistory] = useState<QuizHistoryItem[]>([])
-  const [historyLoading, setHistoryLoading] = useState(false)
-  const [historyBusyId, setHistoryBusyId] = useState<string | null>(null)
   const [submittedSets, setSubmittedSets] = useState<Record<string, boolean>>({})
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({})
   const [attemptByMsg, setAttemptByMsg] = useState<Record<string, string | null>>({})
@@ -405,56 +363,28 @@ export default function QuizGenerationPage() {
     }
   }
 
-  // ── Quiz history ─────────────────────────────────────────────
-  const loadHistory = async () => {
-    setHistoryLoading(true)
-    try {
-      const { data } = await api.get<QuizHistoryItem[]>('/rag/quiz-history')
-      setHistory(Array.isArray(data) ? data : [])
-    } catch (err) {
-      toast.error(apiErrorMessage(err, 'Could not load your quiz history'))
-    }
-    setHistoryLoading(false)
-  }
-
-  const openHistory = () => { setShowHistory(true); void loadHistory() }
-
-  const retakeQuiz = async (item: QuizHistoryItem) => {
-    setHistoryBusyId(item.id)
-    try {
-      const { data: set } = await api.get<GeneratedSet>(`/rag/sets/${item.id}`)
-      const attempt = await api.post('/rag/attempts', { set_id: item.id })
-      const msgId = uid()
-      setActiveCourseId(item.course_id)
-      setAttemptByMsg(prev => ({ ...prev, [msgId]: attempt.data.id }))
-      push({ id: uid(), role: 'assistant', kind: 'text',
-        text: `Retaking **${historyTitle(item)}** (${item.total_questions} questions). Attempt ${item.attempt_count + 1} — good luck!` })
-      push({ id: msgId, role: 'assistant', kind: 'quiz', set, attemptId: attempt.data.id })
-      setShowHistory(false)
-    } catch (err) {
-      toast.error(apiErrorMessage(err, 'Could not open this quiz'))
-    }
-    setHistoryBusyId(null)
-  }
-
-  const reviewAttempt = async (item: QuizHistoryItem, attemptId: string) => {
-    setHistoryBusyId(attemptId)
-    try {
-      const [{ data: set }, { data: attempt }] = await Promise.all([
-        api.get<GeneratedSet>(`/rag/sets/${item.id}`),
-        api.get(`/rag/attempts/${attemptId}`),
-      ])
-      const msgId = uid()
-      setAnswers(prev => ({ ...prev, [msgId]: attempt.answers || {} }))
-      setSubmittedSets(prev => ({ ...prev, [msgId]: true }))
-      push({ id: msgId, role: 'assistant', kind: 'quiz', set: { ...set, questions: attempt.questions?.length ? attempt.questions : set.questions },
-        attemptId, reviewedAt: attempt.submitted_at })
-      setShowHistory(false)
-    } catch (err) {
-      toast.error(apiErrorMessage(err, 'Could not open this attempt'))
-    }
-    setHistoryBusyId(null)
-  }
+  // ── Retake from the Quiz History page (/quiz/history → /quiz) ──
+  const retakeHandled = useRef<string | null>(null)
+  useEffect(() => {
+    const setId = (location.state as { retakeSetId?: string } | null)?.retakeSetId
+    if (!setId || retakeHandled.current === setId) return
+    retakeHandled.current = setId
+    navigate(location.pathname, { replace: true, state: null })
+    void (async () => {
+      try {
+        const { data: set } = await api.get<GeneratedSet>(`/rag/sets/${setId}`)
+        const attempt = await api.post('/rag/attempts', { set_id: setId })
+        const msgId = uid()
+        if (set.course_id) setActiveCourseId(set.course_id)
+        setAttemptByMsg(prev => ({ ...prev, [msgId]: attempt.data.id }))
+        push({ id: uid(), role: 'assistant', kind: 'text',
+          text: `Retaking a saved quiz (${set.questions?.length ?? 0} questions). Your new result will be added to its runs in Quiz History.` })
+        push({ id: msgId, role: 'assistant', kind: 'quiz', set, attemptId: attempt.data.id })
+      } catch (err) {
+        toast.error(apiErrorMessage(err, 'Could not open this quiz'))
+      }
+    })()
+  }, [location.state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const generateMindMap = async () => {
     const courseId = formCourse || activeCourseId
@@ -595,7 +525,7 @@ export default function QuizGenerationPage() {
           <button
             className="btn btn-secondary btn-sm"
             style={{ gap: 6, padding: '8px 14px', borderRadius: 8, background: 'var(--color-surface-2)', color: 'var(--color-text)' }}
-            onClick={openHistory}
+            onClick={() => navigate('/quiz/history')}
           >
             <History size={15} /> History
           </button>
@@ -857,7 +787,7 @@ export default function QuizGenerationPage() {
                       onClick={() => openQuizForm({ styleAware, examType: examType || undefined })}>
                       <RotateCcw size={16} /> Take Another Quiz
                     </button>
-                    <button className="btn btn-ghost" style={{ marginTop: 14, marginLeft: 8, gap: 6 }} onClick={openHistory}>
+                    <button className="btn btn-ghost" style={{ marginTop: 14, marginLeft: 8, gap: 6 }} onClick={() => navigate('/quiz/history')}>
                       <History size={16} /> View History
                     </button>
                   </div>
@@ -1132,88 +1062,6 @@ export default function QuizGenerationPage() {
           </div>
         </div>
       </div>
-      {showHistory && (
-        <>
-          <div className="history-overlay" onClick={() => setShowHistory(false)} />
-          <aside className="slideover history-panel" aria-label="Quiz history">
-            <div className="history-head">
-              <div>
-                <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><History size={18} /> Quiz History</h3>
-                <p className="text-muted text-small">Every quiz you generate is saved here. Retake it any time — each attempt is recorded.</p>
-              </div>
-              <button className="btn btn-ghost btn-icon" aria-label="Close" onClick={() => setShowHistory(false)}><X size={18} /></button>
-            </div>
-            <div className="history-body">
-              {historyLoading ? (
-                [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 120, marginBottom: 12 }} />)
-              ) : history.length === 0 ? (
-                <div className="text-muted" style={{ textAlign: 'center', padding: '48px 16px' }}>
-                  <History size={36} strokeWidth={1.5} style={{ marginBottom: 8 }} />
-                  <p>No saved quizzes yet. Generate one and it will appear here.</p>
-                </div>
-              ) : (
-                <div className="stagger" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  {history.map(item => {
-                    const best = item.attempts.find(a => a.id === item.best_attempt_id)
-                    const bestScore = best ? attemptScore(best) : null
-                    return (
-                      <div key={item.id} className="history-card">
-                        <div className="flex-between" style={{ gap: 8, alignItems: 'flex-start' }}>
-                          <div style={{ minWidth: 0 }}>
-                            <div className="font-semibold" style={{ overflowWrap: 'anywhere' }}>{historyTitle(item)}</div>
-                            <div className="text-muted text-small" style={{ marginTop: 2 }}>
-                              {item.course_code || item.course_name} · {item.total_questions} questions
-                              {item.follows_paper_style && item.total_marks ? ` · ${item.total_marks} marks` : ''}
-                              {item.difficulty && !item.follows_paper_style ? ` · ${item.difficulty}` : ''}
-                            </div>
-                            <div className="text-muted text-small" style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                              <Clock size={12} /> Created {formatWhen(item.created_at)}
-                            </div>
-                          </div>
-                          {bestScore && bestScore.pct !== null && (
-                            <span className="badge badge-green" title="Best score" style={{ flexShrink: 0 }}>
-                              <Trophy size={12} /> {bestScore.pct}%
-                            </span>
-                          )}
-                        </div>
-
-                        {item.attempts.length > 0 ? (
-                          <ul className="history-attempts">
-                            {item.attempts.map((a, i) => {
-                              const sc = attemptScore(a)
-                              return (
-                                <li key={a.id}>
-                                  <span className="text-muted">Attempt {item.attempts.length - i}</span>
-                                  <span>{formatWhen(a.submitted_at)}</span>
-                                  <span className="font-semibold">
-                                    {sc.label}{sc.pct !== null ? ` (${sc.pct}%)` : ''}
-                                  </span>
-                                  <button className="btn btn-ghost btn-sm" disabled={historyBusyId === a.id}
-                                    onClick={() => void reviewAttempt(item, a.id)} aria-label={`Review attempt ${item.attempts.length - i}`}>
-                                    {historyBusyId === a.id ? <Loader2 size={14} className="spin" /> : <Eye size={14} />} Review
-                                  </button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        ) : (
-                          <p className="text-muted text-small" style={{ marginTop: 8 }}>Not attempted yet.</p>
-                        )}
-
-                        <button className="btn btn-primary btn-sm" style={{ marginTop: 10 }} disabled={historyBusyId === item.id}
-                          onClick={() => void retakeQuiz(item)}>
-                          {historyBusyId === item.id ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}
-                          {item.attempt_count ? 'Retake quiz' : 'Take quiz'}
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          </aside>
-        </>
-      )}
     </div>
   )
 }

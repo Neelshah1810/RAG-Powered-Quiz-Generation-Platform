@@ -15,7 +15,7 @@ import LoginPage from '@/pages/auth/LoginPage'
 import { pages } from '@/lib/routes'
 
 const {
-  DashboardPage, ClassroomPage, CoursePage, AssignmentPage, QuizGenerationPage,
+  DashboardPage, ClassroomPage, CoursePage, AssignmentPage, QuizGenerationPage, QuizHistoryPage,
   PaperStylePage, SchedulerPage, NoticeBoardPage, ChatPage, ProfilePage,
   SettingsPage, ManageUsersPage, ManageCoursesPage,
 } = pages
@@ -38,6 +38,12 @@ export default function App() {
               <Route path="/classroom/:courseId/assignment/:assignmentId" element={<AssignmentPage />} />
               <Route path="/quiz" element={
                 <RoleRoute roles={['student']}><QuizGenerationPage /></RoleRoute>
+              } />
+              <Route path="/quiz/history" element={
+                <RoleRoute roles={['student']}><QuizHistoryPage /></RoleRoute>
+              } />
+              <Route path="/quiz/history/:setId" element={
+                <RoleRoute roles={['student']}><QuizHistoryPage /></RoleRoute>
               } />
               <Route path="/paper-style" element={
                 <RoleRoute roles={['teacher', 'admin']}><PaperStylePage /></RoleRoute>
