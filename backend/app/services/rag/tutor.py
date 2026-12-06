@@ -227,6 +227,9 @@ async def answer_routed(
     intent_key = routed.intent if routed.intent in _SYSTEMS else "general_chat"
     # House style for every tutor reply: the UI uses icons, never emojis.
     system = _SYSTEMS[intent_key] + (
+        "\n\nAnswer the student's latest message. If it refers to the RECENT CHAT "
+        "(\"those\", \"it\", \"what about…\"), work out what it refers to from the chat and "
+        "answer exactly that, concisely — do not repeat or re-summarise earlier answers."
         "\n\nWrite in a clear, professional academic tone. Do not use emojis or emoticons."
     )
 

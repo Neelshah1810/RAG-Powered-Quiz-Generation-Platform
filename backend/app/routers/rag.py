@@ -55,6 +55,25 @@ logger = logging.getLogger(__name__)
 # Handlers run in the thread pool so blocking DB calls never stall the event loop.
 router = APIRouter(route_class=ThreadedRoute)
 
+_FOLLOW_UP = re.compile(
+    r"\b(it|its|this|that|these|those|they|them|their|above|previous|earlier|same|"
+    r"more|again|another|elaborate|further|instead|what about|how about|and the|which one)\b",
+    re.IGNORECASE,
+)
+
+
+def _previous_question(history) -> Optional[str]:
+    """The student's last message before this one, if any."""
+    for item in reversed(history or []):
+        if getattr(item, "role", None) == "user" and (getattr(item, "content", "") or "").strip():
+            return item.content.strip()
+    return None
+
+
+def _looks_like_follow_up(message: str) -> bool:
+    """Short or referential messages lean on the previous turn for meaning."""
+    return len(message.split()) <= 6 or bool(_FOLLOW_UP.search(message))
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Corpus readiness
@@ -170,7 +189,13 @@ async def chat_with_materials(
     authz.assert_course_member(data.course_id, current_user)
 
     message = data.message.strip()
-    routed = await route_query(message)
+    previous = _previous_question(data.history)
+    follow_up = previous is not None and _looks_like_follow_up(message)
+    routed = await route_query(message, use_llm_fallback=not follow_up)
+    if follow_up and not routed.wants_quiz and routed.confidence < 0.75:
+        # "Which of those…", "what about velocity?" — a question about the last
+        # answer. The classifier can't see the chat, so don't let it guess.
+        routed.intent = "concept_explain"
 
     chunks_probe = await retrieval.sample_course_chunks(data.course_id, limit=1)
     ready = bool(chunks_probe)
@@ -235,7 +260,9 @@ async def chat_with_materials(
 
     try:
         chunks = await retrieval.retrieve_chunks(
-            query=message,
+            # A follow-up alone ("which of those is about quality?") retrieves
+            # nothing useful; search with the question it follows on from.
+            query=f"{previous[:300]}\n{message}" if follow_up else message,
             course_id=data.course_id,
             source_type=None,  # notes+textbook preferred via merge; don't hard-filter
             top_k=10 if routed.intent == "step_by_step" else 8,

@@ -256,12 +256,27 @@ The paper pattern a quiz will follow (sections, types, counts, marks — never q
 | Setting | Default | Purpose |
 |---|---|---|
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Primary generation model |
+| `GROQ_VERIFY_MODEL` | `openai/gpt-oss-20b` | Checks each question; if it equals `GROQ_MODEL`, a different model is used automatically so the two never share one rate-limit budget |
 | `GROQ_FALLBACK_MODELS` | `gpt-oss-120b, gpt-oss-20b, qwen3.8-27b, llama-3.3-70b` | Quality-ordered fallbacks |
 | `LLM_MAX_CONCURRENCY` | `2` | Parallel Groq calls per server (raise on a paid tier) |
 | `LLM_CONTEXT_CHAR_BUDGET` | `14000` | Notes sent per generation call |
 | `LLM_TOTAL_TIMEOUT_SECONDS` | `150` | Ceiling for one call incl. retries/fallbacks |
 
-> The Groq free tier allows about 8,000 tokens per minute per model. The engine waits out those limits instead of failing, but a paper-style quiz then takes longer. Use Groq's Developer tier in production.
+> The Groq free tier allows about 8,000 tokens per minute **per model**. To stay inside it, verification runs on a different model from generation, its batches run in parallel across models, prompts list each source passage once, and `max_tokens` is sized to the real reply (Groq counts prompt + `max_tokens` against the budget). A typical 6–15 question quiz takes 5–10 s. Several large quizzes in the same minute (e.g. many students at once) still queue on the free tier — use Groq's Developer tier in production.
+
+### Saved tutor chats — `/api/rag/conversations`
+
+Every Quiz Generation chat is saved automatically (table `tutor_conversations`, migration `008`), including quizzes, the student's answers and results. The page shows them in a ChatGPT-style sidebar; `?c=<id>` in the URL opens a chat.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/rag/conversations` | The caller's chats, newest first (no transcripts) |
+| `POST` | `/api/rag/conversations` | Create `{course_id, title, messages, state}` |
+| `GET` | `/api/rag/conversations/{id}` | One chat with its transcript |
+| `PUT` | `/api/rag/conversations/{id}` | Save transcript / rename / change course |
+| `DELETE` | `/api/rag/conversations/{id}` | Delete |
+
+Chats are private to their owner (others get 404); a chat holds at most 600 messages / 4 MB.
 
 ### `POST /api/rag/mindmap/generate`
 

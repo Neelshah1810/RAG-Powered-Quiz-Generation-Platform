@@ -938,8 +938,12 @@ async def generate_section(
         section=section, ask=ask, chunks=chunks, difficulty=difficulty, topics=topics,
         steer=steer, exam_type=exam_type, exemplars=exemplars, avoid=avoid,
     )
-    per_question = 700 if "long_answer" in section["types"] else 380
-    max_tokens = max(3000, min(ask * per_question + 1500, settings.LLM_MAX_OUTPUT_TOKENS))
+    # Sized to what a question really takes (incl. reasoning), not a worst case:
+    # Groq meters prompt + max_tokens against the per-minute budget, so an
+    # oversized cap makes the request wait for a fresh minute. Truncated replies
+    # are retried with more room by the LLM layer.
+    per_question = 600 if "long_answer" in section["types"] else 280
+    max_tokens = max(2000, min(ask * per_question + 1000, settings.LLM_MAX_OUTPUT_TOKENS))
     exam = bool(exam_type)
 
     def need_some(parsed: Any) -> None:

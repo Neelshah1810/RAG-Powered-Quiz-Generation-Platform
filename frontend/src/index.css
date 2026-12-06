@@ -1566,3 +1566,60 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
   .qz-result { margin: 0 12px 12px; }
   .qz-panel { padding: 16px; }
 }
+
+/* Saved chats sidebar (Quiz Generation) */
+.qz-body { flex: 1; min-height: 0; display: flex; gap: 12px; position: relative; }
+.qz-body > .qz-window { flex: 1; min-width: 0; }
+.qz-sidebar {
+  width: 264px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 16px; box-shadow: var(--shadow-1);
+}
+.qz-side-head { display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--color-border); }
+.qz-side-new { flex: 1; height: 38px; gap: 8px; justify-content: center; border-radius: 10px; }
+.qz-side-close, .qz-side-toggle, .qz-side-scrim { display: none; }
+.qz-side-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px 12px; }
+.qz-side-group { margin-top: 8px; }
+.qz-side-group-label { font-size: 11.5px; font-weight: 600; color: var(--color-text-3); text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px 4px; }
+.qz-side-item { position: relative; display: flex; align-items: center; border-radius: 9px; transition: background .12s; }
+.qz-side-item:hover { background: var(--color-surface-2); }
+.qz-side-item.active { background: var(--color-primary-bg); }
+.qz-side-open {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 10px;
+  border: 0; background: none; text-align: left; cursor: pointer; font: inherit; color: var(--color-text); border-radius: 9px;
+}
+.qz-side-open:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.qz-side-title { width: 100%; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qz-side-item.active .qz-side-title { font-weight: 600; color: var(--color-primary-dark); }
+.qz-side-meta { font-size: 11px; color: var(--color-text-3); }
+.qz-side-actions { display: flex; gap: 2px; padding-right: 6px; opacity: 0; transition: opacity .12s; }
+.qz-side-item:hover .qz-side-actions, .qz-side-item.active .qz-side-actions, .qz-side-actions:focus-within { opacity: 1; }
+@media (hover: none) { .qz-side-actions { opacity: 1; } }
+.qz-side-actions button {
+  width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; cursor: pointer;
+  display: grid; place-items: center; color: var(--color-text-2);
+}
+.qz-side-actions button:hover { background: var(--color-surface); color: var(--color-text); }
+.qz-side-actions button[title="Delete"]:hover { color: #C5221F; }
+.qz-side-rename { flex: 1; margin: 3px; height: 34px; padding: 0 9px; border: 1.5px solid var(--color-primary); border-radius: 8px; font: inherit; font-size: 13.5px; outline: none; box-shadow: var(--focus-ring); }
+.qz-side-confirm { flex: 1; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 10px; font-size: 12.5px; background: #FCE8E6; border-radius: 9px; color: #A50E0E; }
+.qz-side-confirm span { flex: 1 1 100%; font-weight: 500; }
+.qz-side-confirm button { border: 0; border-radius: 6px; padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.qz-side-yes { background: var(--color-danger); color: #fff; }
+.qz-side-no { background: #fff; color: var(--color-text); }
+.qz-side-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 28px 14px; font-size: 13px; color: var(--color-text-2); line-height: 1.5; }
+.qz-side-empty svg { color: var(--color-text-3); }
+.qz-loading { margin: auto; display: flex; align-items: center; gap: 10px; color: var(--color-text-2); font-weight: 500; }
+.qz-loading svg { color: var(--color-primary); }
+.qz-save-warn { display: flex; align-items: center; gap: 8px; padding: 8px 16px; font-size: 12.5px; background: #FEF7E0; color: #8a5300; border-bottom: 1px solid #f6dd94; }
+
+/* Narrow: the chat list becomes a drawer opened from the header. */
+@container (max-width: 980px) {
+  .qz-side-toggle { display: inline-flex; flex-shrink: 0; }
+  .qz-sidebar {
+    position: absolute; z-index: 20; top: 0; bottom: 0; left: 0; width: min(300px, 86%);
+    transform: translateX(calc(-100% - 16px)); transition: transform .22s var(--ease-out); box-shadow: var(--shadow-3);
+  }
+  .qz-sidebar.open { transform: none; }
+  .qz-side-close { display: inline-flex; }
+  .qz-side-scrim { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(17,24,39,.25); border-radius: 16px; animation: fadeIn .18s ease; }
+}

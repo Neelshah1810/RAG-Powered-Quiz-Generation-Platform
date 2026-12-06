@@ -7,9 +7,11 @@ import {
   Sparkles, Send, BookOpen, ChevronDown, ChevronUp, RotateCcw, CheckCircle2, XCircle,
   Copy, Plus, Minus, Book, Share2, Maximize2, History, X, Loader2, ListChecks, FileText,
   GraduationCap, MessageCircleQuestion, CircleHelp, MinusCircle, Check, SquarePen, Trophy,
+  PanelLeft, Pencil, Trash2, MessageSquare, CloudOff,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { differenceInCalendarDays, format, isToday, isYesterday } from 'date-fns'
 import MarkdownRenderer from '@/components/common/MarkdownRenderer'
 import MindmapView, { type MindmapNode, type MindmapViewHandle } from '@/components/common/MindmapView'
 
@@ -58,12 +60,12 @@ const EXAMPLE_PROMPTS = [
   'Give me 10 MCQs on the first unit',
 ]
 
-// What the student sees while a quiz is being written (generation takes 1–3 min).
+// What the student sees while a quiz is being written (usually 5–20 s).
 function generationStage(seconds: number): string {
-  if (seconds < 8) return 'Reading your course material…'
-  if (seconds < 30) return 'Writing questions from your notes…'
-  if (seconds < 75) return 'Checking every answer against the material…'
-  return 'Almost done — finishing the last questions…'
+  if (seconds < 3) return 'Reading your course material…'
+  if (seconds < 12) return 'Writing questions from your notes…'
+  if (seconds < 25) return 'Checking every answer against the material…'
+  return 'The AI service is busy right now — still working, please wait…'
 }
 
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -93,6 +95,76 @@ function quizTitle(set: GeneratedSet): string {
 }
 
 const hasAnswer = (v?: string | null) => Boolean((v || '').trim())
+
+// ── Saved chats ──────────────────────────────────────────────
+
+interface ConversationSummary {
+  id: string
+  title: string
+  course_id: string | null
+  course_code?: string | null
+  course_name?: string | null
+  message_count: number
+  updated_at: string
+}
+
+interface SavedState {
+  answers?: Record<string, Record<string, string>>
+  attemptByMsg?: Record<string, string | null>
+  outcomes?: Record<string, QuizOutcome>
+}
+
+const SAVED_KINDS = new Set(['text', 'quiz', 'mindmap'])
+
+/** What gets stored: real turns only (no spinners or open forms), with source excerpts trimmed. */
+function persistable(messages: ChatMessage[]): ChatMessage[] {
+  return messages.filter(m => SAVED_KINDS.has(m.kind)).map(m => {
+    if (m.kind !== 'quiz') return m
+    const questions = (m.set.questions || []).map(q => ({
+      ...q,
+      source_texts: (q.source_texts || []).slice(0, 3).map(src =>
+        typeof src === 'string' ? src.slice(0, 2000) : { ...src, text: (src.text || '').slice(0, 2000) }),
+    }))
+    return { ...m, set: { ...m.set, questions } }
+  })
+}
+
+/** Restored transcript: drop anything malformed rather than crash the page. */
+function restorable(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((m): m is ChatMessage =>
+    Boolean(m) && typeof m === 'object' && typeof (m as any).id === 'string' && SAVED_KINDS.has((m as any).kind)
+    && ((m as any).kind !== 'quiz' || Boolean((m as any).set?.id))
+    && ((m as any).kind !== 'mindmap' || Boolean((m as any).tree)))
+}
+
+function chatTitle(messages: ChatMessage[]): string {
+  const firstUser = messages.find(m => m.kind === 'text' && m.role === 'user') as Extract<ChatMessage, { kind: 'text' }> | undefined
+  if (firstUser) {
+    const t = firstUser.text.replace(/\s+/g, ' ').trim()
+    return t.length > 60 ? `${t.slice(0, 57)}…` : t
+  }
+  const quiz = messages.find(m => m.kind === 'quiz') as Extract<ChatMessage, { kind: 'quiz' }> | undefined
+  return quiz ? quizTitle(quiz.set) : 'New chat'
+}
+
+function groupConversations(list: ConversationSummary[]) {
+  const groups: Array<{ label: string; items: ConversationSummary[] }> = []
+  const add = (label: string, item: ConversationSummary) => {
+    const g = groups.find(x => x.label === label)
+    if (g) g.items.push(item); else groups.push({ label, items: [item] })
+  }
+  const now = new Date()
+  for (const c of list) {
+    const d = new Date(c.updated_at)
+    if (isToday(d)) add('Today', c)
+    else if (isYesterday(d)) add('Yesterday', c)
+    else if (differenceInCalendarDays(now, d) < 7) add('Previous 7 days', c)
+    else if (differenceInCalendarDays(now, d) < 30) add('Previous 30 days', c)
+    else add(format(d, 'MMMM yyyy'), c)
+  }
+  return groups
+}
 
 // ── Page ─────────────────────────────────────────────────────
 
@@ -134,6 +206,24 @@ export default function QuizGenerationPage() {
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Saved chats
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [conversationsLoaded, setConversationsLoaded] = useState(false)
+  const [convId, setConvId] = useState<string | null>(null)
+  const [convLoading, setConvLoading] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const convIdRef = useRef<string | null>(null)
+  const sessionRef = useRef(0)          // bumps whenever a different chat is shown
+  const hydratingRef = useRef(false)    // the next state change is a load, not an edit
+  const saveTimer = useRef<number | null>(null)
+  const savingRef = useRef(false)
+  const dirtyRef = useRef(false)
 
   const course = useMemo(() => courses.find(c => c.id === courseId), [courses, courseId])
   const followsPaper = Boolean(examType && paperLookup?.exists)
@@ -420,18 +510,191 @@ export default function QuizGenerationPage() {
     }
   }
 
+  // ── Saved chats: autosave, open, rename, delete ───────────
+
+  // Always reads the latest state, whenever the save actually runs.
+  const snapshotRef = useRef<() => { messages: ChatMessage[]; state: SavedState; course_id: string | null }>(() => ({ messages: [], state: {}, course_id: null }))
+  snapshotRef.current = () => {
+    const saved = persistable(messages)
+    const ids = new Set(saved.map(m => m.id))
+    const only = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => ids.has(k)))
+    return {
+      messages: saved,
+      state: { answers: only(answers), attemptByMsg: only(attemptByMsg), outcomes: only(outcomes) },
+      course_id: courseId || null,
+    }
+  }
+
+  const saveNow = async (): Promise<void> => {
+    const snap = snapshotRef.current()
+    if (snap.messages.length === 0) return
+    if (savingRef.current) { dirtyRef.current = true; return }
+    savingRef.current = true
+    const session = sessionRef.current
+    try {
+      if (!convIdRef.current) {
+        const { data } = await api.post<ConversationSummary>('/rag/conversations', { ...snap, title: chatTitle(snap.messages) })
+        setConversations(prev => [data, ...prev.filter(c => c.id !== data.id)])
+        if (session === sessionRef.current) {
+          convIdRef.current = data.id
+          setConvId(data.id)
+          setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('c', data.id); return next }, { replace: true })
+        }
+      } else {
+        const { data } = await api.put<ConversationSummary>(`/rag/conversations/${convIdRef.current}`, snap)
+        setConversations(prev => [data, ...prev.filter(c => c.id !== data.id)])
+      }
+      setSaveFailed(false)
+    } catch (err) {
+      setSaveFailed(true)
+      console.warn('Chat autosave failed', err)
+    } finally {
+      savingRef.current = false
+    }
+    if (dirtyRef.current && session === sessionRef.current) {
+      dirtyRef.current = false
+      await saveNow()
+    }
+  }
+
+  /** Save anything still waiting in the debounce before another chat is shown. */
+  const flushSave = async () => {
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = null
+      await saveNow()
+    }
+  }
+
+  // Autosave shortly after any change to the transcript, answers or results.
+  useEffect(() => {
+    if (hydratingRef.current) { hydratingRef.current = false; return }
+    if (persistable(messages).length === 0) return
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => { saveTimer.current = null; void saveNow() }, 800)
+  }, [messages, answers, outcomes, attemptByMsg]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A failed save retries on its own (e.g. after a network blip).
+  useEffect(() => {
+    if (!saveFailed) return
+    const t = window.setTimeout(() => void saveNow(), 10000)
+    return () => window.clearTimeout(t)
+  }, [saveFailed]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Save on the way out (route change) as well.
+  useEffect(() => () => {
+    if (saveTimer.current !== null) { window.clearTimeout(saveTimer.current); void saveNow() }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    api.get<ConversationSummary[]>('/rag/conversations')
+      .then(r => setConversations(Array.isArray(r.data) ? r.data : []))
+      .catch(() => { /* the list is a convenience; chatting still works */ })
+      .finally(() => setConversationsLoaded(true))
+  }, [])
+
+  const showBlank = () => {
+    sessionRef.current += 1
+    convIdRef.current = null
+    setConvId(null)
+    setMessages([])
+    setAnswers({}); setAttemptByMsg({}); setOutcomes({}); setStartedAt({})
+    setConfirmId(null); setOpenSources({}); setInput('')
+    dirtyRef.current = false
+  }
+
+  const loadConversation = async (id: string) => {
+    await flushSave()
+    sessionRef.current += 1
+    const session = sessionRef.current
+    setConvLoading(true)
+    try {
+      const { data } = await api.get(`/rag/conversations/${id}`)
+      if (session !== sessionRef.current) return
+      const state: SavedState = data.state || {}
+      hydratingRef.current = true
+      convIdRef.current = data.id
+      setConvId(data.id)
+      setMessages(restorable(data.messages))
+      setAnswers(state.answers || {})
+      setAttemptByMsg(state.attemptByMsg || {})
+      setOutcomes(state.outcomes || {})
+      setStartedAt({}); setConfirmId(null); setOpenSources({}); setInput('')
+      if (data.course_id) setCourseId(data.course_id)
+      requestAnimationFrame(() => {
+        const el = scrollRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      })
+    } catch (err) {
+      if (session !== sessionRef.current) return
+      toast.error(apiErrorMessage(err, 'Could not open this chat'))
+      setConversations(prev => prev.filter(c => c.id !== id))
+      setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('c'); return next }, { replace: true })
+      showBlank()
+    } finally {
+      if (session === sessionRef.current) setConvLoading(false)
+    }
+  }
+
+  // The URL (?c=<id>) decides which chat is shown — so refresh, back/forward and
+  // shared links all land on the right conversation.
+  const urlConv = searchParams.get('c')
+  useEffect(() => {
+    if (urlConv && urlConv !== convIdRef.current) void loadConversation(urlConv)
+    else if (!urlConv && convIdRef.current) { void flushSave().then(showBlank) }
+  }, [urlConv]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openConversation = (id: string) => {
+    setSidebarOpen(false)
+    if (id === convIdRef.current) return
+    if (busy) { toast('Please wait for the current answer to finish'); return }
+    setSearchParams({ c: id })
+  }
+
+  const newChat = async () => {
+    setSidebarOpen(false)
+    if (busy) { toast('Please wait for the current answer to finish'); return }
+    await flushSave()
+    showBlank()
+    if (searchParams.get('c')) setSearchParams({})
+    inputRef.current?.focus()
+  }
+
+  const renameConversation = async (id: string) => {
+    const title = renameValue.trim()
+    setRenamingId(null)
+    if (!title) return
+    const before = conversations
+    setConversations(prev => prev.map(c => c.id === id ? { ...c, title } : c))
+    try {
+      await api.put(`/rag/conversations/${id}`, { title })
+    } catch (err) {
+      setConversations(before)
+      toast.error(apiErrorMessage(err, 'Could not rename this chat'))
+    }
+  }
+
+  const deleteConversation = async (id: string) => {
+    setDeletingId(null)
+    try {
+      await api.delete(`/rag/conversations/${id}`)
+      setConversations(prev => prev.filter(c => c.id !== id))
+      if (id === convIdRef.current) {
+        if (saveTimer.current !== null) { window.clearTimeout(saveTimer.current); saveTimer.current = null }
+        showBlank()
+        setSearchParams({})
+      }
+      toast.success('Chat deleted')
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Could not delete this chat'))
+    }
+  }
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void sendChat()
     }
-  }
-
-  const newChat = () => {
-    if (busy) return
-    setMessages([])
-    setInput('')
-    inputRef.current?.focus()
   }
 
   // ── Render helpers ─────────────────────────────────────────
@@ -562,7 +825,7 @@ export default function QuizGenerationPage() {
         )}
 
         <div className="qz-panel-foot">
-          <span className="qz-help">Takes about 1–2 minutes. Every question is checked against your notes.</span>
+          <span className="qz-help">Usually ready in under 30 seconds. Every question is checked against your notes.</span>
           <button className="btn btn-primary" onClick={() => void generateQuiz()}
             disabled={generating || paperLoading || !courseId || (!followsPaper && questionTypes.length === 0)}>
             <Sparkles size={16} /> {followsPaper ? `Generate ${examType} paper` : 'Generate quiz'}
@@ -785,7 +1048,7 @@ export default function QuizGenerationPage() {
             <Loader2 size={18} className="spin" />
             <div>
               <div className="font-semibold">{generationStage(genSeconds)}</div>
-              <div className="qz-help">Usually 1–2 minutes · {mmss(genSeconds)} elapsed. You can keep this page open.</div>
+              <div className="qz-help">Usually under 30 seconds · {mmss(genSeconds)} elapsed</div>
             </div>
           </div>
         ) : (
@@ -855,6 +1118,8 @@ export default function QuizGenerationPage() {
     <div className="qz-shell">
       <header className="qz-header">
         <div className="qz-title">
+          <button className="btn btn-ghost btn-icon qz-side-toggle" onClick={() => setSidebarOpen(o => !o)}
+            aria-label="Show chats" title="Chats"><PanelLeft size={18} /></button>
           <div className="qz-title-icon"><Sparkles size={20} /></div>
           <div style={{ minWidth: 0 }}>
             <h1>Quiz Generation</h1>
@@ -880,16 +1145,80 @@ export default function QuizGenerationPage() {
             <History size={15} /> <span>History</span>
           </button>
           {messages.length > 0 && (
-            <button className="btn btn-ghost btn-icon" onClick={newChat} disabled={busy} title="New chat" aria-label="New chat">
+            <button className="btn btn-ghost btn-icon" onClick={() => void newChat()} disabled={busy} title="New chat" aria-label="New chat">
               <SquarePen size={17} />
             </button>
           )}
         </div>
       </header>
 
+      <div className="qz-body">
+      {sidebarOpen && <div className="qz-side-scrim" onClick={() => setSidebarOpen(false)} />}
+      <aside className={`qz-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="Your chats">
+        <div className="qz-side-head">
+          <button className="btn btn-primary qz-side-new" onClick={() => void newChat()} disabled={busy}>
+            <SquarePen size={16} /> New chat
+          </button>
+          <button className="btn btn-ghost btn-icon qz-side-close" onClick={() => setSidebarOpen(false)} aria-label="Close chats"><X size={18} /></button>
+        </div>
+        <div className="qz-side-list">
+          {!conversationsLoaded ? (
+            [1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 34, margin: '6px 4px' }} />)
+          ) : conversations.length === 0 ? (
+            <div className="qz-side-empty">
+              <MessageSquare size={22} />
+              <span>Your chats are saved here automatically. Open one any time to continue.</span>
+            </div>
+          ) : groupConversations(conversations).map(group => (
+            <div key={group.label} className="qz-side-group">
+              <div className="qz-side-group-label">{group.label}</div>
+              {group.items.map(c => (
+                <div key={c.id} className={`qz-side-item ${c.id === convId ? 'active' : ''}`}>
+                  {renamingId === c.id ? (
+                    <input className="qz-side-rename" autoFocus value={renameValue} maxLength={120}
+                      onFocus={e => e.currentTarget.select()}
+                      aria-label="Chat name"
+                      onChange={e => setRenameValue(e.target.value)}
+                      onBlur={() => void renameConversation(c.id)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); void renameConversation(c.id) }
+                        if (e.key === 'Escape') setRenamingId(null)
+                      }} />
+                  ) : deletingId === c.id ? (
+                    <div className="qz-side-confirm">
+                      <span>Delete this chat?</span>
+                      <button className="qz-side-yes" onClick={() => void deleteConversation(c.id)}>Delete</button>
+                      <button className="qz-side-no" onClick={() => setDeletingId(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <>
+                      <button className="qz-side-open" onClick={() => openConversation(c.id)} title={c.title}>
+                        <span className="qz-side-title">{c.title}</span>
+                        {c.course_code && <span className="qz-side-meta">{c.course_code}</span>}
+                      </button>
+                      <span className="qz-side-actions">
+                        <button aria-label={`Rename ${c.title}`} title="Rename"
+                          onClick={() => { setRenamingId(c.id); setRenameValue(c.title); setDeletingId(null) }}><Pencil size={13} /></button>
+                        <button aria-label={`Delete ${c.title}`} title="Delete"
+                          onClick={() => { setDeletingId(c.id); setRenamingId(null) }}><Trash2 size={13} /></button>
+                      </span>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </aside>
+
       <div className="qz-window">
+        {saveFailed && (
+          <div className="qz-save-warn"><CloudOff size={14} /> This chat couldn't be saved — check your connection. It will retry automatically.</div>
+        )}
         <div className="qz-messages" ref={scrollRef}>
-          {messages.length === 0 ? (
+          {convLoading ? (
+            <div className="qz-loading"><Loader2 size={22} className="spin" /> Opening chat…</div>
+          ) : messages.length === 0 ? (
             <div className="qz-welcome">
               <div className="qz-welcome-icon"><Sparkles size={26} /></div>
               <h2>What would you like to do?</h2>
@@ -920,8 +1249,9 @@ export default function QuizGenerationPage() {
               {busy ? <Loader2 size={18} className="spin" /> : <Send size={18} />}
             </button>
           </div>
-          <div className="qz-hint">Enter to send · Shift + Enter for a new line</div>
+          <div className="qz-hint">Enter to send · Shift + Enter for a new line · Chats are saved automatically</div>
         </div>
+      </div>
       </div>
     </div>
   )
