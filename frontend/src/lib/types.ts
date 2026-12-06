@@ -326,3 +326,16 @@ export interface PaginatedResponse<T> {
   page: number
   page_size: number
 }
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const SOURCE_REF = new RegExp(
+  `\\s*[([]\\s*(?:sources?|chunks?)(?:\\s*ids?)?\\s*[:#]?\\s*${UUID}(?:\\s*[,;]\\s*${UUID})*\\s*[)\\]]`
+  + `|\\s*(?:sources?|chunks?)(?:\\s*ids?)?\\s*[:#]\\s*${UUID}(?:\\s*[,;]\\s*${UUID})*`
+  + `|\\s*${UUID}`,
+  'gi',
+)
+
+/** Remove internal source/chunk ids an older quiz may contain ("(Source: f873ce80-…)"). */
+export function cleanStudentText(text?: string | null): string {
+  return (text || '').replace(SOURCE_REF, '').replace(/\s+([.,;:])/g, '$1').trim()
+}

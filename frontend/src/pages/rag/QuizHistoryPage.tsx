@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import api, { toastApiError } from '@/lib/api'
 import type { GeneratedQuestion } from '@/lib/types'
+import { cleanStudentText } from '@/lib/types'
 
 interface Run {
   id: string
@@ -362,11 +363,11 @@ function RunResultView({ runId, runNumber }: { runId: string; runNumber: number 
             {q.question_type !== 'mcq' && (
               <div className="run-answers">
                 <div><span className="text-muted text-small">Your answer</span><p>{r?.student_answer || <em className="text-muted">Not answered</em>}</p></div>
-                <div><span className="text-muted text-small">{r?.auto_graded ? 'Correct answer' : 'Model answer'}</span><p>{q.correct_answer}</p></div>
+                <div><span className="text-muted text-small">{r?.auto_graded ? 'Correct answer' : 'Model answer'}</span><p>{cleanStudentText(q.correct_answer)}</p></div>
               </div>
             )}
             {q.explanation && (
-              <p className="run-explanation"><strong>Explanation:</strong> {q.explanation}</p>
+              <p className="run-explanation"><strong>Explanation:</strong> {cleanStudentText(q.explanation)}</p>
             )}
           </div>
         )

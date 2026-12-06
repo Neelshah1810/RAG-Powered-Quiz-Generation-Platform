@@ -26,6 +26,23 @@ from app.config import get_settings
 from app.models.rag import GenerationRequest, SourceChunk
 from app.services.rag.llm import complete_json, unwrap_list
 
+# "(Source: f873ce80-8102-...)", "[source 3f2a...]", "Source ID: ..." — internal ids the
+# model sometimes copies into student-facing text.
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_SOURCE_REF = re.compile(
+    rf"\s*[\(\[]\s*(?:sources?|chunks?)(?:\s*ids?)?\s*[:#]?\s*{_UUID}(?:\s*[,;]\s*{_UUID})*\s*[\)\]]"
+    rf"|\s*(?:sources?|chunks?)(?:\s*ids?)?\s*[:#]\s*{_UUID}(?:\s*[,;]\s*{_UUID})*"
+    rf"|\s*{_UUID}",
+    re.IGNORECASE,
+)
+
+
+def strip_source_refs(text: str) -> str:
+    """Remove internal chunk/source ids from text a student will read."""
+    cleaned = _SOURCE_REF.sub("", text or "")
+    cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
 logger = logging.getLogger(__name__)
 
 BLOOM_LEVELS = ["remember", "understand", "apply", "analyze", "evaluate", "create"]
@@ -474,8 +491,8 @@ def normalise_questions(
             "question_text": text,
             "question_type": question_type,
             "options": question.get("options"),
-            "correct_answer": str(question.get("correct_answer") or "").strip(),
-            "explanation": (str(question.get("explanation")).strip() if question.get("explanation") else None),
+            "correct_answer": strip_source_refs(str(question.get("correct_answer") or "")),
+            "explanation": strip_source_refs(str(question.get("explanation") or "")) or None,
             "bloom_level": (str(question.get("bloom_level") or "").strip().lower() or None),
             "section": (str(question.get("section")).strip() if question.get("section") else None),
         }
@@ -871,7 +888,8 @@ def build_section_prompt(
         "3. For true_false: `correct_answer` is 'True' or 'False'. For fill_blank: the question contains ____ and "
         "`correct_answer` is the missing word/phrase.\n"
         "4. For written answers: `correct_answer` is a complete model answer a teacher could mark against.\n"
-        "5. `explanation`: 1-3 sentences on why the answer is correct, referring to the source.\n"
+        "5. `explanation`: 1-3 sentences on why the answer is correct, in plain words. Never mention source ids, "
+        "chunk ids or \"the source\" in any student-facing text.\n"
         "6. Each question tests a different idea; no near-duplicates.\n"
         f"7. Return exactly {ask} questions in the `questions` array."
     )
