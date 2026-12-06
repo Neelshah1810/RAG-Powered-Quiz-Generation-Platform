@@ -155,6 +155,9 @@ export default function QuizHistoryPage() {
 
   return (
     <div className="history-page">
+      <button className="btn btn-ghost" style={{ marginBottom: 8 }} onClick={() => navigate('/quiz')}>
+        <ArrowLeft size={16} /> Quiz Generation
+      </button>
       <div className="page-header">
         <div>
           <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
