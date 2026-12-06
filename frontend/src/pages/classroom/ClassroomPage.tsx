@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course } from '@/lib/types'
-import { Users, BookOpen } from 'lucide-react'
+import { Users, BookOpen, X } from 'lucide-react'
 
 export default function ClassroomPage() {
   const navigate = useNavigate()
@@ -36,7 +36,7 @@ export default function ClassroomPage() {
         <h1 className="page-title">Classroom</h1>
         {q && (
           <span className="badge badge-blue" style={{ cursor: 'pointer' }} onClick={() => setParams({})} title="Clear search">
-            Search: “{params.get('q')}” ✕
+            Search: “{params.get('q')}” <X size={12} style={{ marginLeft: 2 }} />
           </span>
         )}
       </div>

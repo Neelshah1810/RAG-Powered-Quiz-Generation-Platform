@@ -78,9 +78,15 @@ VERIFICATION_SCHEMA: dict[str, Any] = {
     },
 }
 
-# Per-question source budget, so a large set stays inside the model's context.
-_MAX_SOURCE_CHARS = 2200
-_BATCH_SIZE = 8
+# Per-question source budget. It must cover every passage a question cites: a
+# 10-mark long answer typically rests on 2-3 chunks (~2.4k chars each), and the
+# old 2,200-char cap showed the checker less than one of them, so it rejected
+# every long answer as "not answerable".
+_MAX_SOURCE_CHARS = 7500
+# Batches are sized by rendered text (not a fixed count) so each verification
+# call stays inside provider token-per-minute limits.
+_BATCH_CHARS = 18000
+_BATCH_MAX_QUESTIONS = 8
 
 
 def _sources_for(question: dict, chunk_lookup: dict[str, SourceChunk], fallback: list[SourceChunk]) -> list[str]:
@@ -104,17 +110,19 @@ def _render_batch(
         combined = "\n---\n".join(sources)[:_MAX_SOURCE_CHARS]
 
         answer = question.get("correct_answer", "")
-        # An MCQ answer is stored as a bare letter; show the option text too or
-        # the checker cannot judge whether "B" is right.
         options = question.get("options") or []
+        option_block = ""
         if question.get("question_type") == "mcq" and options:
+            # Show every option: the check is that the marked one is the ONLY
+            # correct one, which can't be judged from the answer alone.
+            option_block = "OPTIONS:\n" + "\n".join(f"  {o}" for o in options) + "\n"
             answer = f"{answer} — {next((o for o in options if o.startswith(str(answer))), answer)}"
 
         blocks.append(
             f"""### QUESTION {index}
-TYPE: {question.get('question_type')}
+TYPE: {question.get('question_type')}  (worth {question.get('marks', 1)} mark(s))
 QUESTION: {question.get('question_text')}
-MARKED ANSWER: {answer}
+{option_block}MARKED ANSWER: {answer}
 
 SOURCE PASSAGES FOR QUESTION {index}:
 {combined}
@@ -162,8 +170,7 @@ async def verify_question_set(
     chunk_lookup = {chunk.id: chunk for chunk in source_chunks}
     verdicts: dict[int, dict] = {}
 
-    for start in range(0, len(questions), _BATCH_SIZE):
-        batch = questions[start : start + _BATCH_SIZE]
+    for start, batch in _batches(questions, chunk_lookup, source_chunks):
         try:
             parsed = await complete_json(
                 system=_SYSTEM,
@@ -173,6 +180,11 @@ async def verify_question_set(
                     "  answerable_from_sources: can the question be answered using only\n"
                     "    those passages?\n"
                     "  answer_matches_sources: is the marked answer what the passages say?\n"
+                    "    For mcq: true only if the marked option is correct AND no other\n"
+                    "    option is also correct per the passages.\n"
+                    "    For short/long written answers: true if the answer's key points are\n"
+                    "    supported by the passages; explanation, structure and examples that\n"
+                    "    follow from the passages are fine — do not demand verbatim wording.\n"
                     "  faithfulness_score: 0.0-1.0 confidence that the question and its\n"
                     "    answer are fully supported.\n"
                     "  reason: one sentence; if there is a problem, say precisely what.\n\n"
@@ -241,13 +253,37 @@ async def verify_question_set(
             "Verification discarded %d/%d question(s)", len(rejected), len(questions)
         )
         for question in rejected:
-            logger.debug(
+            logger.info(
                 "  rejected: %s | %s",
                 str(question.get("question_text"))[:70],
                 question.get("rejection_reason"),
             )
 
     return kept, rejected
+
+
+def _batches(
+    questions: list[dict],
+    chunk_lookup: dict[str, SourceChunk],
+    fallback: list[SourceChunk],
+) -> list[tuple[int, list[dict]]]:
+    """Group questions into verification calls by rendered size."""
+    batches: list[tuple[int, list[dict]]] = []
+    current: list[dict] = []
+    start = 0
+    size = 0
+    for index, question in enumerate(questions):
+        cost = min(
+            len("\n---\n".join(_sources_for(question, chunk_lookup, fallback))), _MAX_SOURCE_CHARS
+        ) + len(str(question.get("question_text", ""))) + len(str(question.get("correct_answer", ""))) + 300
+        if current and (size + cost > _BATCH_CHARS or len(current) >= _BATCH_MAX_QUESTIONS):
+            batches.append((start, current))
+            current, size, start = [], 0, index
+        current.append(question)
+        size += cost
+    if current:
+        batches.append((start, current))
+    return batches
 
 
 def _mark_unverified(questions: list[dict], note: str) -> list[dict]:

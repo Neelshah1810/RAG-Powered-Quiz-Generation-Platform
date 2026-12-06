@@ -225,7 +225,10 @@ async def answer_routed(
             exemplar_block = "\n".join(lines) + "\n"
 
     intent_key = routed.intent if routed.intent in _SYSTEMS else "general_chat"
-    system = _SYSTEMS[intent_key]
+    # House style for every tutor reply: the UI uses icons, never emojis.
+    system = _SYSTEMS[intent_key] + (
+        "\n\nWrite in a clear, professional academic tone. Do not use emojis or emoticons."
+    )
 
     topics = ", ".join(routed.topic_hints) if routed.topic_hints else "general course content"
     user_prompt = (

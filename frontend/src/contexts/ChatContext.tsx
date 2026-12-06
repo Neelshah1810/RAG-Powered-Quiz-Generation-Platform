@@ -4,6 +4,7 @@
 // app-wide (sidebar badge, toasts) and fans events out to the chat page.
 // ============================================================
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, MessageSquare } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -85,7 +86,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (!mine && !viewing && m.kind !== 'system') {
         toast(t => (
           <div style={{ cursor: 'pointer', maxWidth: 280 }} onClick={() => { toast.dismiss(t.id); navigate(`/chat/${m.group_id}`) }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>{m.is_important ? '❗ ' : '💬 '}New message</div>
+            <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>{m.is_important ? <AlertCircle size={14} color="#f87171" /> : <MessageSquare size={14} />}{m.is_important ? 'Important message' : 'New message'}</div>
             <div style={{ fontSize: 13, opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {messagePreview(m)}
             </div>

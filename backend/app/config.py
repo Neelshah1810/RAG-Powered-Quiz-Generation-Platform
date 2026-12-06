@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     LLM_TOTAL_TIMEOUT_SECONDS: float = 150.0
     # Upper bound when a truncated reply is retried with a bigger budget.
     LLM_MAX_OUTPUT_TOKENS: int = 32000
+    # Concurrent Groq calls per process. Groq limits tokens-per-minute per key,
+    # so bursts of parallel calls trip it; raise this on a paid tier.
+    LLM_MAX_CONCURRENCY: int = 2
+    # Characters of retrieved notes sent per generation call (~4 chars/token).
+    # Keeps prompts focused and inside free-tier token-per-minute limits.
+    LLM_CONTEXT_CHAR_BUDGET: int = 14000
 
     # ── Embeddings ──────────────────────────────────────────────────────────
     # "local" — sentence-transformers, runs offline, no API key. Needs the MSVC

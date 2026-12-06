@@ -247,6 +247,34 @@ export interface GeneratedSet {
   course_code?: string
   generation_config?: Record<string, any>
   questions: GeneratedQuestion[]
+  /** Notices from generation (e.g. "following the Internal paper pattern"). */
+  warnings?: string[]
+}
+
+/** One section of a course's Internal/External paper pattern. */
+export interface BlueprintSection {
+  label: string
+  question_type: string
+  count: number
+  attempt: number
+  marks_each: number
+  bloom_level?: string | null
+  topic?: string | null
+}
+
+export interface Blueprint {
+  exam_type: 'internal' | 'external'
+  source: 'teacher' | 'past_papers'
+  total_marks?: number | null
+  duration_minutes?: number | null
+  instructions?: string | null
+  sections: BlueprintSection[]
+}
+
+export interface BlueprintLookup {
+  exists: boolean
+  blueprint: Blueprint | null
+  summary: string | null
 }
 
 export interface QuizAttempt {

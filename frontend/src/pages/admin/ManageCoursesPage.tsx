@@ -413,7 +413,7 @@ export default function ManageCoursesPage() {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{editingCourse ? 'Edit Course' : 'Create Course'}</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">
@@ -459,7 +459,7 @@ export default function ManageCoursesPage() {
                   {courses.find(c => c.id === showEnroll)?.name || 'Course'}
                 </span>
               </div>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowEnroll(null)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowEnroll(null)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
 

@@ -215,3 +215,77 @@ def test_complete_returns_raw_json_string(monkeypatch):
     use(monkeypatch, FakeClient({"openai/gpt-oss-120b": [_reply('```json\n{"ok": true}\n```')]}))
     raw = run(llm.complete(system="s", user="u", json_schema=SCHEMA))
     assert json.loads(llm._salvage_json(raw) and json.dumps(llm._salvage_json(raw))) == {"ok": True}
+
+
+# ── rate-limit handling (Groq free tier: tokens-per-minute) ──────────────────
+
+@pytest.mark.parametrize("raw,seconds", [
+    ("12", 12.0), ("12.5s", 12.5), ("350ms", 0.35), ("1m2.5s", 62.5), ("2h0m1s", 7201.0), ("soon", None), ("", None),
+])
+def test_parse_duration(raw, seconds):
+    assert llm.parse_duration(raw) == (pytest.approx(seconds) if seconds is not None else None)
+
+
+def test_moderate_rate_limit_waits_on_the_better_model(monkeypatch):
+    slept: list[float] = []
+
+    async def record_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(llm.asyncio, "sleep", record_sleep)
+    client = use(monkeypatch, FakeClient({"openai/gpt-oss-120b": [
+        _status_error(groq.RateLimitError, 429, "rate limit", {"retry-after": "20"}),
+        _reply('{"ok": true}'),
+    ]}))
+    assert run(llm.complete_json(system="s", user="u", json_schema=SCHEMA)) == {"ok": True}
+    assert [c["model"] for c in client.calls] == ["openai/gpt-oss-120b"] * 2  # no downgrade
+    assert slept and 20 <= slept[0] <= 20.5
+
+
+def test_all_models_rate_limited_waits_then_succeeds(monkeypatch):
+    long_429 = lambda: _status_error(groq.RateLimitError, 429, "rate limit", {"retry-after": "40"})  # noqa: E731
+    client = use(monkeypatch, FakeClient({
+        "openai/gpt-oss-120b": [long_429(), _reply('{"ok": true}')],
+        "llama-3.3-70b-versatile": [long_429()],
+        "llama-3.1-8b-instant": [long_429()],
+    }))
+    out, info = run_with_info(llm.complete_json(system="s", user="u", json_schema=SCHEMA))
+    assert out == {"ok": True} and info.model == "openai/gpt-oss-120b"
+    assert any("waited" in e for e in info.errors)
+    assert [c["model"] for c in client.calls][-1] == "openai/gpt-oss-120b"
+
+
+def test_concurrency_gate_limits_parallel_calls(monkeypatch):
+    monkeypatch.setattr(llm.get_settings(), "LLM_MAX_CONCURRENCY", 2)
+    monkeypatch.setattr(llm, "_slots", None)
+    active = {"now": 0, "peak": 0}
+
+    import time as _time
+
+    async def slow_create(self, **kwargs):
+        active["now"] += 1
+        active["peak"] = max(active["peak"], active["now"])
+        await asyncio.to_thread(_time.sleep, 0.05)
+        active["now"] -= 1
+        return _reply('{"ok": true}')
+
+    client = FakeClient({})
+    client.chat.completions.create = lambda **kw: slow_create(client, **kw)
+    use(monkeypatch, client)
+
+    async def many():
+        return await asyncio.gather(*[llm.complete_json(system="s", user="u", json_schema=SCHEMA) for _ in range(5)])
+
+    assert run(many()) == [{"ok": True}] * 5
+    assert active["peak"] <= 2
+    monkeypatch.setattr(llm, "_slots", None)
+
+
+def test_qwen_gets_hidden_reasoning_and_schema_prompt(monkeypatch):
+    settings = llm.get_settings()
+    monkeypatch.setattr(settings, "GROQ_MODEL", "qwen/qwen3.8-27b")
+    client = use(monkeypatch, FakeClient({"qwen/qwen3.8-27b": [_reply('{"ok": true}')]}))
+    run(llm.complete_json(system="s", user="u", json_schema=SCHEMA))
+    call = client.calls[0]
+    assert call["reasoning_format"] == "hidden" and "reasoning_effort" not in call
+    assert call["response_format"] == {"type": "json_object"}

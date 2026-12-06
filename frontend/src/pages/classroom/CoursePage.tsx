@@ -8,9 +8,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import api, { toastApiError, apiErrorMessage } from '@/lib/api'
 import type { Course, StreamItem, Material, Assignment, Enrollment } from '@/lib/types'
-import {
-  ArrowLeft, Upload, Plus, FileText, ClipboardList, Clock, Download, RefreshCw, X, CheckCircle2, AlertCircle, Trash2, BookOpen, Eye, Pencil
-} from 'lucide-react'
+import { ArrowLeft, Upload, Plus, FileText, ClipboardList, Clock, Download, RefreshCw, X, CheckCircle2, AlertCircle, Trash2, BookOpen, Eye, Pencil } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 import FilePreviewModal from '@/components/common/FilePreviewModal'
@@ -177,7 +175,7 @@ export default function CoursePage() {
           if (failed.length) {
             toast.error(`${failed.length} material(s) failed to index`)
           } else {
-            toast.success('All materials indexed cleanly! ✅')
+            toast.success('All materials indexed successfully')
           }
         }
       } catch { /* keep polling */ }
@@ -1061,7 +1059,7 @@ export default function CoursePage() {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{editingAssignment ? 'Edit Assignment' : 'Create Assignment'}</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowAssignment(false)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowAssignment(false)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">

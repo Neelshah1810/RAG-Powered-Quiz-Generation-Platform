@@ -4,7 +4,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { format } from 'date-fns'
-import { AlertCircle, BarChart3, FileText, Lock, SmilePlus, Trash2 } from 'lucide-react'
+import { AlertCircle, BarChart3, FileText, Lock, SmilePlus, Trash2, Ban } from 'lucide-react'
 import { QUICK_REACTIONS, formatBytes, initials } from '@/lib/chat'
 import type { ChatAttachment, ChatMessage } from '@/lib/chat'
 
@@ -113,7 +113,7 @@ function MessageItem({
           )}
 
           {m.deleted ? (
-            <span>🚫 This message was deleted</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Ban size={14} /> This message was deleted</span>
           ) : (
             <>
               {m.is_important && <div className="cx-important-tag"><AlertCircle size={13} /> IMPORTANT</div>}

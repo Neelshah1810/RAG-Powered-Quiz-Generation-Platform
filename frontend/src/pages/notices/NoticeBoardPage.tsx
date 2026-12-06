@@ -6,7 +6,7 @@ import { useState, useEffect } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import api, { toastApiError, cachedGet } from '@/lib/api'
 import type { Course, Notice } from '@/lib/types'
-import { Bell, ClipboardList, Calendar, Award, AlertCircle, Trash2 } from 'lucide-react'
+import { Bell, ClipboardList, Calendar, Award, AlertCircle, Trash2, X } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 
@@ -225,7 +225,7 @@ export default function NoticeBoardPage() {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Post Notice</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">

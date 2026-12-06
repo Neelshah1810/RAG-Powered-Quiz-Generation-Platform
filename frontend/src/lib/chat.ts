@@ -116,11 +116,11 @@ export function messagePreview(m?: ChatMessage | null): string {
   if (m.deleted) return 'This message was deleted'
   if (m.kind === 'system') return m.body || ''
   const who = m.sender ? `${m.sender.full_name.split(' ')[0]}: ` : ''
-  if (m.kind === 'poll') return `${who}📊 ${m.poll?.question || 'Poll'}`
+  if (m.kind === 'poll') return `${who}Poll: ${m.poll?.question || ''}`
   if (m.body) return who + m.body
   if (m.attachments.length) {
     const a = m.attachments[0]
-    const icon = a.mime.startsWith('image/') ? '📷' : a.mime.startsWith('video/') ? '🎬' : '📎'
+    const icon = a.mime.startsWith('image/') ? 'Photo:' : a.mime.startsWith('video/') ? 'Video:' : 'File:'
     return `${who}${icon} ${m.attachments.length > 1 ? `${m.attachments.length} files` : a.name}`
   }
   return who

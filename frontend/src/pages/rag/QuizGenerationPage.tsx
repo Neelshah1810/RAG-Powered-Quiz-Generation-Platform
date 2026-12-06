@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, createRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, createRef } from 'react'
 import type { KeyboardEvent } from 'react'
 import api, { apiErrorMessage, cachedGet } from '@/lib/api'
-import type { Course, GeneratedSet, GeneratedQuestion } from '@/lib/types'
+import type { Course, GeneratedSet, GeneratedQuestion, BlueprintLookup } from '@/lib/types'
 import { formatSourceText } from '@/lib/types'
 import {
   Sparkles, Send, BookOpen, ChevronDown, ChevronUp, RotateCcw,
@@ -50,6 +50,9 @@ export default function QuizGenerationPage() {
   const [examType, setExamType] = useState<'internal' | 'external' | ''>('')
   const [styleAware, setStyleAware] = useState(false)
   const [generating, setGenerating] = useState(false)
+  // Paper pattern for the chosen course + Internal/External (null = none saved)
+  const [paperLookup, setPaperLookup] = useState<BlueprintLookup | null>(null)
+  const [paperLoading, setPaperLoading] = useState(false)
 
   // Quiz attempt states
   const [answers, setAnswers] = useState<Record<string, string>>({})
@@ -95,6 +98,21 @@ export default function QuizGenerationPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, generating])
+
+  // Preview the paper pattern an Internal/External quiz will follow.
+  const paperCourseId = formCourse || activeCourseId
+  useEffect(() => {
+    if (!styleAware || !examType || !paperCourseId) { setPaperLookup(null); return }
+    let cancelled = false
+    setPaperLoading(true)
+    api.get(`/rag/blueprint/${paperCourseId}/${examType}`)
+      .then(r => { if (!cancelled) setPaperLookup(r.data) })
+      .catch(() => { if (!cancelled) setPaperLookup(null) })
+      .finally(() => { if (!cancelled) setPaperLoading(false) })
+    return () => { cancelled = true }
+  }, [styleAware, examType, paperCourseId])
+
+  const followsPaper = Boolean(styleAware && examType && paperLookup?.exists)
 
   const push = (msg: ChatMessage) => setMessages(prev => [...prev, msg])
   const replaceTyping = (msg: ChatMessage) =>
@@ -201,17 +219,14 @@ export default function QuizGenerationPage() {
       // Only open quiz form if backend specifically flags wants_quiz = true
       if (data.wants_quiz) {
         setFormCourse(selectedCourseId)
-        if (data.exam_type) {
-          setExamType(data.exam_type)
-          setStyleAware(true)
-        }
-        if (data.topic_hints?.length) setTopicInput(data.topic_hints.join(', '))
+        const kind: 'internal' | 'external' | '' = data.exam_type || (data.intent === 'exam_prep' ? 'internal' : '')
+        setExamType(kind)
+        setStyleAware(Boolean(kind))
+        // Keep the student's own words: the backend reads "only MCQs",
+        // "10 short questions", "hard" and the topic out of them.
+        setTopicInput(text)
         replaceTyping({ id: uid(), role: 'assistant', kind: 'text', text: data.reply, styleMeta: data.style_meta })
-        openQuizForm({
-          examType: data.exam_type || (data.intent === 'exam_prep' ? 'internal' : ''),
-          styleAware: data.intent === 'exam_prep' || Boolean(data.exam_type),
-          topics: data.topic_hints || [],
-        })
+        openQuizForm({ examType: kind, styleAware: Boolean(kind) })
       } else {
         replaceTyping({
           id: uid(),
@@ -260,35 +275,19 @@ export default function QuizGenerationPage() {
         return
       }
 
-      let data: any
-      if (styleAware && examType) {
-        // Style-aware exam prep → full GenerationRequest via original endpoint
-        const payload: Record<string, unknown> = {
-          course_id: courseId,
-          mode: 'quiz_generation',
-          topic_tags: topicInput ? topicInput.split(',').map(t => t.trim()).filter(Boolean) : [],
-          difficulty,
-          question_count: questionCount,
-          question_types: questionTypes,
-          prompt: topicInput || undefined,
-          style_aware: true,
-          exam_type: examType,
-        }
-        const res = await api.post('/rag/generate', payload)
-        data = res.data
-      } else {
-        // Casual student quiz → simplified QuizGenerationRequest
-        const payload = {
-          course_id: courseId,
-          topic_tags: topicInput ? topicInput.split(',').map(t => t.trim()).filter(Boolean) : [],
-          difficulty,
-          question_count: questionCount,
-          question_types: questionTypes,
-          prompt: topicInput || undefined,
-        }
-        const res = await api.post('/rag/quiz/generate', payload)
-        data = res.data
+      // One endpoint for all three kinds. Internal/External follow the
+      // course's paper style (or fall back to a normal quiz with a notice);
+      // words like "only MCQs" / "10 short questions" are honoured server-side.
+      const payload = {
+        course_id: courseId,
+        quiz_kind: styleAware && examType ? examType : 'normal',
+        topic_tags: topicInput ? topicInput.split(',').map(t => t.trim()).filter(Boolean) : [],
+        difficulty,
+        question_count: questionCount,
+        question_types: questionTypes,
+        prompt: topicInput || undefined,
       }
+      const { data } = await api.post<GeneratedSet>('/rag/quiz/generate', payload)
 
       let attemptId: string | null = null
       try {
@@ -300,14 +299,16 @@ export default function QuizGenerationPage() {
       setActiveCourseId(courseId)
       setAttemptByMsg(prev => ({ ...prev, [msgId]: attemptId }))
       setAnswers({})
-      const styleNote = styleAware
-        ? ` styled for **${examType}** exams (using paper pattern)`
-        : ''
+      const cfg = data.generation_config || {}
+      const followed = Boolean(cfg.follows_paper_style)
+      const kindLabel = followed ? `**${String(data.exam_type).toUpperCase()} paper-style** quiz` : `**${data.difficulty || difficulty}** practice quiz`
+      const marksNote = followed && data.total_marks ? ` worth **${data.total_marks} marks**` : ''
+      const notes = (data.warnings || []).map(w => `- ${w}`).join('\n')
       replaceTyping({
         id: uid(),
         role: 'assistant',
         kind: 'text',
-        text: `Here's a **${difficulty}** quiz with **${data.questions?.length || 0} question(s)**${styleNote}, grounded in course materials. Answer below and submit!`,
+        text: `Here's your ${kindLabel} with **${data.questions?.length || 0} question(s)**${marksNote}, grounded in your course material. Answer below and submit!${notes ? `\n\n${notes}` : ''}`,
       })
       push({ id: msgId, role: 'assistant', kind: 'quiz', set: data, attemptId })
     } catch (err: any) {
@@ -575,7 +576,7 @@ export default function QuizGenerationPage() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                       <div className="font-semibold" style={{ fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
                         <Sparkles size={18} color="var(--color-primary)" />
-                        {styleAware ? 'Exam-Style Practice Quiz Builder' : 'Custom Quiz Builder'}
+                        {followsPaper ? `${examType === 'internal' ? 'Internal' : 'External'} Paper-Style Quiz` : 'Quiz Builder'}
                       </div>
                       <span className="badge badge-blue">Interactive RAG</span>
                     </div>
@@ -601,42 +602,81 @@ export default function QuizGenerationPage() {
                         </div>
                       </div>
 
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 500, cursor: 'pointer' }}>
-                        <input type="checkbox" checked={styleAware}
-                          onChange={e => {
-                            setStyleAware(e.target.checked)
-                            if (e.target.checked && !examType) setExamType('internal')
-                            if (!e.target.checked) setExamType('')
-                          }} />
-                        Match course paper style (Internal / External exam pattern from PYQs)
-                      </label>
+                      <div className="input-group">
+                        <label className="input-label">Quiz Type</label>
+                        <div className="quiz-kind-switch" role="radiogroup" aria-label="Quiz type">
+                          {([
+                            ['', 'Normal quiz', 'Practice with your own settings'],
+                            ['internal', 'Internal', "Follows your subject's internal paper"],
+                            ['external', 'External', "Follows your subject's external paper"],
+                          ] as const).map(([value, title, hint]) => {
+                            const active = (styleAware ? examType : '') === value
+                            return (
+                              <button key={value || 'normal'} type="button" role="radio" aria-checked={active}
+                                className={`quiz-kind-option ${active ? 'active' : ''}`}
+                                onClick={() => { setExamType(value); setStyleAware(Boolean(value)) }}>
+                                <span className="font-semibold">{title}</span>
+                                <span className="text-muted" style={{ fontSize: 11.5 }}>{hint}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
 
-                      {styleAware && (
-                        <div className="input-group">
-                          <label className="input-label">Exam Type Preset</label>
-                          <select className="input" value={examType}
-                            onChange={e => setExamType(e.target.value as 'internal' | 'external' | '')}>
-                            <option value="internal">Internal Assessment (30 Marks Pattern)</option>
-                            <option value="external">External End-Sem (70 Marks Pattern)</option>
-                          </select>
+                      {styleAware && examType && (
+                        <div className={`paper-preview ${followsPaper ? 'ok' : 'none'}`}>
+                          {paperLoading ? (
+                            <span className="text-muted">Checking this subject's {examType} paper style…</span>
+                          ) : followsPaper && paperLookup?.blueprint ? (
+                            <>
+                              <div className="font-semibold" style={{ marginBottom: 6 }}>
+                                {examType === 'internal' ? 'Internal' : 'External'} paper pattern
+                                {paperLookup.blueprint.total_marks ? ` · ${paperLookup.blueprint.total_marks} marks` : ''}
+                                <span className="badge badge-green" style={{ marginLeft: 8 }}>
+                                  {paperLookup.blueprint.source === 'teacher' ? 'Set by your teacher' : 'From past papers'}
+                                </span>
+                              </div>
+                              <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                {paperLookup.blueprint.sections.map((sec, i) => (
+                                  <li key={i}>
+                                    <strong>{sec.label}</strong>: {sec.attempt < sec.count ? `any ${sec.attempt} of ${sec.count}` : sec.count} × {sec.marks_each} marks · {sec.question_type.replace('_', ' ')}
+                                  </li>
+                                ))}
+                              </ul>
+                              <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                                Tip: type "only MCQs" or "only long answers" below to practise just that part.
+                              </div>
+                            </>
+                          ) : (
+                            <span>No {examType} paper style has been set for this subject yet — you'll get a <strong>normal quiz</strong> instead.</span>
+                          )}
                         </div>
                       )}
 
                       <div className="grid-2" style={{ gap: 12 }}>
                         <div className="input-group">
-                          <label className="input-label">Specific Topics (optional)</label>
-                          <input className="input" placeholder="e.g. Sorting, Trees, Memory Management"
+                          <label className="input-label">Topic / request (optional)</label>
+                          <input className="input" placeholder='e.g. "MCQs on sorting" or "10 short questions on deadlock"'
                             value={topicInput} onChange={e => setTopicInput(e.target.value)} />
                         </div>
-                        <div className="input-group">
-                          <label className="input-label">Number of Questions</label>
-                          <input className="input" type="number" min={1} max={20} value={questionCount}
-                            onChange={e => setQuestionCount(Number(e.target.value) || 5)} />
-                        </div>
+                        {followsPaper ? (
+                          <div className="input-group">
+                            <label className="input-label">Number of Questions</label>
+                            <div className="input" style={{ background: 'var(--color-surface-2)', color: 'var(--color-text-2)' }}>
+                              Set by the paper ({paperLookup?.blueprint?.sections.reduce((n, s) => n + s.count, 0)} questions)
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="input-group">
+                            <label className="input-label">Number of Questions</label>
+                            <input className="input" type="number" min={1} max={30} value={questionCount}
+                              onChange={e => setQuestionCount(Math.max(1, Math.min(30, Number(e.target.value) || 5)))} />
+                          </div>
+                        )}
                       </div>
 
-                      <div>
-                        <label className="input-label" style={{ marginBottom: 6 }}>Question Formats</label>
+                      {!followsPaper && <div>
+                        <label className="input-label" style={{ marginBottom: 6 }}>Question Formats <span className="text-muted" style={{ fontWeight: 400 }}>(words in your request, like "only MCQs", take priority)</span></label>
                         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                           {['mcq', 'short_answer', 'true_false', 'long_answer'].map(qt => (
                             <label key={qt} className={`badge ${questionTypes.includes(qt) ? 'badge-blue' : 'badge-gray'}`}
@@ -651,14 +691,14 @@ export default function QuizGenerationPage() {
                             </label>
                           ))}
                         </div>
-                      </div>
+                      </div>}
 
                       <button className="btn btn-primary" onClick={generateQuiz}
-                        disabled={generating || (!formCourse && !activeCourseId) || questionTypes.length === 0 || (styleAware && !examType)}
+                        disabled={generating || paperLoading || (!formCourse && !activeCourseId) || (!followsPaper && questionTypes.length === 0)}
                         style={{ alignSelf: 'flex-start', padding: '10px 22px', fontSize: 14 }}>
                         {generating
-                          ? (styleAware ? 'Generating Exam-Style Quiz…' : 'Generating from Course Material…')
-                          : <><Send size={15} /> {styleAware ? 'Generate Exam-Style Quiz' : 'Generate Quiz'}</>}
+                          ? (followsPaper ? `Writing your ${examType} paper…` : 'Generating from Course Material…')
+                          : <><Send size={15} /> {followsPaper ? `Generate ${examType === 'internal' ? 'Internal' : 'External'} Paper Quiz` : 'Generate Quiz'}</>}
                       </button>
                     </div>
                   </div>
@@ -698,8 +738,21 @@ export default function QuizGenerationPage() {
                   </div>
                   <div className="chat-bubble assistant quiz-thread" style={{ maxWidth: '100%', width: '100%' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                      {(msg.set.questions || []).map((q: GeneratedQuestion, idx: number) => (
-                        <div key={q.id} className="question-card" style={{ padding: 18, border: '1px solid var(--color-border)', borderRadius: 12, background: 'var(--color-surface)' }}>
+                      {(msg.set.questions || []).map((q: GeneratedQuestion, idx: number, all: GeneratedQuestion[]) => {
+                        const sectionInfo = (msg.set.generation_config?.sections || []).find((s: any) => s.label && s.label === q.section)
+                        const newSection = Boolean(q.section && sectionInfo && (idx === 0 || all[idx - 1].section !== q.section))
+                        return (
+                        <Fragment key={q.id}>
+                        {newSection && (
+                          <div className="quiz-section-header">
+                            <span className="font-semibold">{q.section}</span>
+                            <span className="text-muted">
+                              {sectionInfo.attempt < sectionInfo.count ? `Answer any ${sectionInfo.attempt} of ${sectionInfo.count}` : `Answer all ${sectionInfo.count}`}
+                              {' · '}{sectionInfo.marks_each} {sectionInfo.marks_each === 1 ? 'mark' : 'marks'} each
+                            </span>
+                          </div>
+                        )}
+                        <div className="question-card" style={{ padding: 18, border: '1px solid var(--color-border)', borderRadius: 12, background: 'var(--color-surface)' }}>
                           <div className="flex-between" style={{ marginBottom: 12 }}>
                             <span className="font-semibold" style={{ fontSize: 15 }}>
                               Question {idx + 1} <span className="badge badge-ai" style={{ marginLeft: 8 }}>Grounded RAG</span>
@@ -788,7 +841,9 @@ export default function QuizGenerationPage() {
                             </div>
                           )}
                         </div>
-                      ))}
+                        </Fragment>
+                        )
+                      })}
 
                       {!submitted && (msg.set.questions?.length || 0) > 0 && (
                         <button className="btn btn-primary" onClick={() => submitQuiz(msg)}

@@ -36,6 +36,8 @@ import contextvars
 import json
 import logging
 import random
+import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -53,13 +55,28 @@ class LLMError(RuntimeError):
 class _Retryable(Exception):
     """Internal: this attempt failed but the same model may succeed if retried."""
 
-    def __init__(self, reason: str, wait: float | None = None):
+    def __init__(self, reason: str, wait: float | None = None, *, rate_limited: bool = False):
         super().__init__(reason)
         self.wait = wait
+        self.rate_limited = rate_limited
 
 
 class _NextModel(Exception):
     """Internal: give up on this model and move down the fallback chain."""
+
+    def __init__(self, reason: str, *, rate_limited: bool = False, missing: bool = False):
+        super().__init__(reason)
+        self.rate_limited = rate_limited
+        self.missing = missing
+
+
+class _ModelFailed(Exception):
+    """Internal: a model is exhausted for this pass; says whether only rate limits were to blame."""
+
+    def __init__(self, reason: str, *, rate_limited: bool, missing: bool):
+        super().__init__(reason)
+        self.rate_limited = rate_limited
+        self.missing = missing
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -104,20 +121,40 @@ async def _close_loop_client() -> None:
 # failing outright.
 DEFAULT_FALLBACK_MODELS = (
     "openai/gpt-oss-120b",
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-20b",
-    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b",
+    "llama-3.3-70b-versatile",
 )
 
 # Model families that support `response_format: json_schema` with strict=True.
 _STRICT_SCHEMA_PREFIXES = ("openai/gpt-oss", "meta-llama/llama-4", "moonshotai/kimi-k2")
 # Reasoning models: accept `reasoning_effort`, and spend output tokens thinking.
 _REASONING_PREFIXES = ("openai/gpt-oss",)
+# Models that emit their reasoning inline unless asked to hide it.
+_HIDDEN_REASONING_PREFIXES = ("qwen/", "deepseek")
 
 # model -> monotonic time until which it is skipped
 _model_cooldown: dict[str, float] = {}
 _MISSING_MODEL_COOLDOWN = 3600.0  # a 404 model won't appear in the next hour
-_MAX_INLINE_RATE_LIMIT_WAIT = 8.0  # longer Retry-After -> fall back instead of waiting
+# Rate limits up to this long are waited out on the same (better) model rather
+# than downgrading; longer ones move down the chain.
+_MAX_INLINE_RATE_LIMIT_WAIT = 25.0
+# When every model is cooling down from a rate limit, wait for the first one to
+# free up (within the call deadline) instead of failing the user's request.
+_MAX_CHAIN_PASSES = 3
+
+# Groq limits tokens per minute per key; a burst of parallel calls trips it.
+# A process-wide gate (threads + private event loops share it).
+_slots: Optional[threading.BoundedSemaphore] = None
+_slots_lock = threading.Lock()
+
+
+def _llm_slots() -> threading.BoundedSemaphore:
+    global _slots
+    with _slots_lock:
+        if _slots is None:
+            _slots = threading.BoundedSemaphore(max(1, get_settings().LLM_MAX_CONCURRENCY))
+        return _slots
 
 
 def supports_strict_schema(model: str) -> bool:
@@ -176,22 +213,34 @@ def last_call_info() -> Optional[CallInfo]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+
+
+def parse_duration(value: Any) -> float | None:
+    """Seconds from '12', '12.5s', '350ms', '1m2.5s' or '2h0m1s' (Groq/Go formats)."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    parts = _DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return None
+    scale = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+    return sum(float(n) * scale[u] for n, u in parts)
+
+
 def _retry_after(exc: Exception) -> float | None:
+    """How long the provider asked us to wait: Retry-After, else the token-bucket reset."""
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None) or {}
-    for key in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
+    for key in ("retry-after", "x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
         value = headers.get(key) if hasattr(headers, "get") else None
-        if not value:
-            continue
-        text = str(value).strip().lower()
-        try:
-            if text.endswith("ms"):
-                return float(text[:-2]) / 1000
-            if text.endswith("s"):
-                text = text[:-1]
-            return float(text)
-        except ValueError:
-            continue
+        seconds = parse_duration(value)
+        if seconds is not None:
+            return seconds
     return None
 
 
@@ -208,14 +257,17 @@ def _classify(exc: Exception, model: str) -> Exception:
 
     if isinstance(exc, groq.NotFoundError) or "model_not_found" in lowered or "decommissioned" in lowered:
         _cool_down(model, _MISSING_MODEL_COOLDOWN, "model not found / decommissioned")
-        return _NextModel(f"{model} unavailable")
+        return _NextModel(f"{model} unavailable", missing=True)
 
     if isinstance(exc, groq.RateLimitError):
         wait = _retry_after(exc)
         if wait is not None and wait > _MAX_INLINE_RATE_LIMIT_WAIT:
             _cool_down(model, min(wait, 600), "rate limited")
-            return _NextModel(f"{model} rate limited for {wait:.0f}s")
-        return _Retryable("rate limited", wait)
+            return _NextModel(f"{model} rate limited for {wait:.0f}s", rate_limited=True)
+        if wait is not None:
+            # Remember when it frees up, in case every model ends up waiting.
+            _model_cooldown[model] = max(_model_cooldown.get(model, 0), time.monotonic() + wait)
+        return _Retryable("rate limited", wait, rate_limited=True)
 
     if isinstance(exc, (groq.APITimeoutError, groq.APIConnectionError, groq.InternalServerError)):
         return _Retryable(type(exc).__name__)
@@ -276,126 +328,202 @@ async def _run(
 
     `accept(content)` may raise ValueError to reject a reply (e.g. invalid JSON
     or failed validation); the model is then re-asked once with the error
-    before the chain moves on. Returns (raw_content, accepted_value).
+    before the chain moves on. If every model is only rate limited, wait for
+    the first to free up (within the deadline) and walk the chain again.
+    Returns (raw_content, accepted_value).
     """
     settings = get_settings()
-    client = get_client()
     requested = model or settings.GROQ_MODEL
-    chain = model_chain(requested)
     deadline = time.monotonic() + settings.LLM_TOTAL_TIMEOUT_SECONDS
-    max_attempts = max(1, settings.GROQ_MAX_RETRIES + 1)
     info = CallInfo(requested_model=requested)
     started = time.monotonic()
     _last_call.set(info)
+    call = _CallSpec(
+        system=system, user=user, temperature=temperature, max_tokens=max_tokens, mode=mode,
+        json_schema=json_schema, schema_name=schema_name, reasoning_effort=reasoning_effort,
+        accept=accept, deadline=deadline, info=info, started=started, requested=requested,
+    )
 
-    for index, target in enumerate(chain):
-        strict = mode == "json" and json_schema is not None and supports_strict_schema(target)
-        sys_prompt = system
-        if mode == "json" and json_schema is not None and not strict:
-            sys_prompt = system + _schema_instruction(json_schema)
-        elif mode == "json" and "json" not in (system + user).lower():
-            sys_prompt = system + "\n\nRespond with a JSON object."  # JSON mode requires the word
-
-        tokens = max_tokens
-        messages: list[dict[str, str]] = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user},
-        ]
-        repaired = False
-        attempt = 0
-
-        while attempt < max_attempts:
-            attempt += 1
-            info.attempts += 1
-            remaining = deadline - time.monotonic()
-            if remaining <= 1:
-                info.errors.append("deadline reached")
+    chain = model_chain(requested)
+    for chain_pass in range(_MAX_CHAIN_PASSES):
+        if chain_pass:
+            wait = _seconds_until_any_model_free(chain)
+            if time.monotonic() + wait >= deadline - 2:
                 break
+            logger.warning("All LLM models rate limited; waiting %.1fs before retrying", wait)
+            info.errors.append(f"waited {wait:.0f}s for rate limits")
+            await asyncio.sleep(wait)
+            chain = model_chain(requested)
 
-            kwargs: dict[str, Any] = {
-                "model": target,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": tokens,
-                "timeout": min(settings.GROQ_TIMEOUT_SECONDS, remaining),
-            }
-            if mode == "json":
-                kwargs["response_format"] = (
-                    {"type": "json_schema", "json_schema": {"name": schema_name, "strict": True, "schema": json_schema}}
-                    if strict
-                    else {"type": "json_object"}
-                )
-            if is_reasoning_model(target):
-                kwargs["reasoning_effort"] = reasoning_effort or settings.GROQ_REASONING_EFFORT
-
-            content = ""
+        only_rate_limited = True
+        for index, target in enumerate(chain):
             try:
-                response = await client.chat.completions.create(**kwargs)
-                choice = response.choices[0]
-                content = (choice.message.content or "").strip()
-                finish = getattr(choice, "finish_reason", None)
-
-                if finish == "length":
-                    # Truncated (reasoning models spend output tokens thinking).
-                    if tokens < settings.LLM_MAX_OUTPUT_TOKENS:
-                        tokens = min(int(tokens * 1.6) + 512, settings.LLM_MAX_OUTPUT_TOKENS)
-                        raise _Retryable(f"output truncated; retrying with max_tokens={tokens}", 0)
-                    raise _NextModel(f"{target}: output truncated at the token limit")
-                if not content:
-                    raise _Retryable("empty response", 0)
-
-                accepted = accept(content) if accept else content
-                info.model = target
-                info.fallback_used = index > 0
-                info.latency_ms = int((time.monotonic() - started) * 1000)
-                if info.fallback_used or info.attempts > 1:
-                    logger.warning(
-                        "LLM answered by %s after %d attempt(s) (requested %s; errors: %s)",
-                        target, info.attempts, requested, "; ".join(info.errors[-4:]),
-                    )
-                return content, accepted
-
-            except ValueError as invalid:
-                # Reply arrived but was unusable (bad JSON / failed validation).
-                info.errors.append(f"{target}: invalid output: {str(invalid)[:120]}")
-                if not repaired:
-                    repaired = True
-                    messages = messages[:2] + [
-                        {"role": "assistant", "content": content[:6000]},
-                        {"role": "user", "content": (
-                            "Your previous reply could not be used: "
-                            f"{str(invalid)[:300]}. Reply again with corrected, complete JSON only."
-                        )},
-                    ]
-                    attempt -= 1  # the repair turn doesn't consume a retry
-                    continue
-                break  # still invalid after a repair turn -> next model
-            except (_Retryable, _NextModel, LLMError) as handled:
-                outcome = handled
-            except Exception as exc:  # noqa: BLE001 — the SDK raises many types
-                outcome = _classify(exc, target)
-
-            if isinstance(outcome, LLMError):
-                info.errors.append(str(outcome))
-                info.latency_ms = int((time.monotonic() - started) * 1000)
-                raise outcome
-            info.errors.append(f"{target}: {outcome}")
-            if isinstance(outcome, _NextModel):
+                return await _try_model(call, target, fallback=target != requested)
+            except _ModelFailed as failed:
+                if not (failed.rate_limited or failed.missing):
+                    only_rate_limited = False
+            if time.monotonic() >= deadline:
                 break
-            if attempt < max_attempts:
-                wait = _backoff(attempt, outcome.wait)
-                if time.monotonic() + wait >= deadline:
-                    break
-                logger.info("LLM %s attempt %d failed (%s); retrying in %.1fs", target, attempt, outcome, wait)
-                await asyncio.sleep(wait)
-
-        if time.monotonic() >= deadline:
+        if not only_rate_limited or time.monotonic() >= deadline:
             break
 
     info.latency_ms = int((time.monotonic() - started) * 1000)
     raise LLMError(
         f"All LLM attempts failed after {info.attempts} tries across {len(chain)} model(s): "
         + "; ".join(info.errors[-5:])
+    )
+
+
+@dataclass
+class _CallSpec:
+    system: str
+    user: str
+    temperature: float
+    max_tokens: int
+    mode: str
+    json_schema: Optional[dict[str, Any]]
+    schema_name: str
+    reasoning_effort: Optional[str]
+    accept: Optional[Callable[[str], Any]]
+    deadline: float
+    info: CallInfo
+    started: float
+    requested: str
+
+
+def _seconds_until_any_model_free(chain: list[str]) -> float:
+    now = time.monotonic()
+    resume = min((_model_cooldown.get(m, now) for m in chain), default=now)
+    return max(0.0, resume - now) + random.uniform(0.2, 0.8)
+
+
+async def _create(client, kwargs: dict[str, Any], deadline: float):
+    """One API call, gated by the process-wide concurrency limit."""
+    slots = _llm_slots()
+    remaining = deadline - time.monotonic()
+    acquired = await asyncio.to_thread(slots.acquire, True, max(0.0, remaining - 1))
+    if not acquired:
+        raise _Retryable("waited too long for a free LLM slot", 0)
+    try:
+        return await client.chat.completions.create(**kwargs)
+    finally:
+        slots.release()
+
+
+async def _try_model(call: _CallSpec, target: str, *, fallback: bool) -> tuple[str, Any]:
+    """Retry one model until it answers acceptably; raise _ModelFailed when it won't."""
+    settings = get_settings()
+    client = get_client()
+    info = call.info
+    strict = call.mode == "json" and call.json_schema is not None and supports_strict_schema(target)
+
+    sys_prompt = call.system
+    if call.mode == "json" and call.json_schema is not None and not strict:
+        sys_prompt = call.system + _schema_instruction(call.json_schema)
+    elif call.mode == "json" and "json" not in (call.system + call.user).lower():
+        sys_prompt = call.system + "\n\nRespond with a JSON object."  # JSON mode requires the word
+
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": call.user},
+    ]
+    tokens = call.max_tokens
+    max_attempts = max(1, settings.GROQ_MAX_RETRIES + 1)
+    attempt = 0
+    repaired = False
+    last: Exception = _NextModel("no attempt made")
+
+    while attempt < max_attempts:
+        attempt += 1
+        info.attempts += 1
+        remaining = call.deadline - time.monotonic()
+        if remaining <= 1:
+            info.errors.append("deadline reached")
+            break
+
+        kwargs: dict[str, Any] = {
+            "model": target,
+            "messages": messages,
+            "temperature": call.temperature,
+            "max_tokens": tokens,
+            "timeout": min(settings.GROQ_TIMEOUT_SECONDS, remaining),
+        }
+        if call.mode == "json":
+            kwargs["response_format"] = (
+                {"type": "json_schema", "json_schema": {"name": call.schema_name, "strict": True, "schema": call.json_schema}}
+                if strict
+                else {"type": "json_object"}
+            )
+        if is_reasoning_model(target):
+            kwargs["reasoning_effort"] = call.reasoning_effort or settings.GROQ_REASONING_EFFORT
+        elif target.startswith(_HIDDEN_REASONING_PREFIXES):
+            kwargs["reasoning_format"] = "hidden"
+
+        content = ""
+        try:
+            response = await _create(client, kwargs, call.deadline)
+            choice = response.choices[0]
+            content = (choice.message.content or "").strip()
+            if getattr(choice, "finish_reason", None) == "length":
+                # Truncated (reasoning models spend output tokens thinking).
+                if tokens < settings.LLM_MAX_OUTPUT_TOKENS:
+                    tokens = min(int(tokens * 1.6) + 512, settings.LLM_MAX_OUTPUT_TOKENS)
+                    raise _Retryable(f"output truncated; retrying with max_tokens={tokens}", 0)
+                raise _NextModel(f"{target}: output truncated at the token limit")
+            if not content:
+                raise _Retryable("empty response", 0)
+
+            accepted = call.accept(content) if call.accept else content
+            info.model = target
+            info.fallback_used = fallback
+            info.latency_ms = int((time.monotonic() - call.started) * 1000)
+            if fallback or info.attempts > 1:
+                logger.warning(
+                    "LLM answered by %s after %d attempt(s) (requested %s; errors: %s)",
+                    target, info.attempts, call.requested, "; ".join(info.errors[-4:]),
+                )
+            return content, accepted
+
+        except ValueError as invalid:
+            # Reply arrived but was unusable (bad JSON / failed validation).
+            info.errors.append(f"{target}: invalid output: {str(invalid)[:120]}")
+            last = _NextModel(f"{target}: invalid output")
+            if not repaired:
+                repaired = True
+                messages = messages[:2] + [
+                    {"role": "assistant", "content": content[:6000]},
+                    {"role": "user", "content": (
+                        "Your previous reply could not be used: "
+                        f"{str(invalid)[:300]}. Reply again with corrected, complete JSON only."
+                    )},
+                ]
+                attempt -= 1  # the repair turn doesn't consume a retry
+                continue
+            break  # still invalid after a repair turn -> next model
+        except (_Retryable, _NextModel, LLMError) as handled:
+            outcome: Exception = handled
+        except Exception as exc:  # noqa: BLE001 — the SDK raises many types
+            outcome = _classify(exc, target)
+
+        if isinstance(outcome, LLMError):
+            info.errors.append(str(outcome))
+            info.latency_ms = int((time.monotonic() - call.started) * 1000)
+            raise outcome
+        info.errors.append(f"{target}: {outcome}")
+        last = outcome
+        if isinstance(outcome, _NextModel):
+            break
+        if attempt < max_attempts:
+            wait = _backoff(attempt, outcome.wait)
+            if time.monotonic() + wait >= call.deadline:
+                break
+            logger.info("LLM %s attempt %d failed (%s); retrying in %.1fs", target, attempt, outcome, wait)
+            await asyncio.sleep(wait)
+
+    raise _ModelFailed(
+        str(last),
+        rate_limited=bool(getattr(last, "rate_limited", False)),
+        missing=bool(getattr(last, "missing", False)),
     )
 
 

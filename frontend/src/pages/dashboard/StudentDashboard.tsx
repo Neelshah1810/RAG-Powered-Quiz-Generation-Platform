@@ -42,7 +42,7 @@ export default function StudentDashboard() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'there')} 👋</h1>
+          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'there')}</h1>
           <p className="text-muted" style={{ marginTop: 4 }}>{format(new Date(), 'EEEE, d MMMM')} · Here's what's happening today</p>
         </div>
       </div>

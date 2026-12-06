@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.database import get_supabase_admin
@@ -196,14 +197,19 @@ async def compute_style_profile(
         "question_count": len(questions),
         "confidence_score": confidence,
         "pyq_count": len(documents),
-        "last_computed_at": "now()",
+        # An ISO timestamp: the string "now()" is not valid timestamptz input,
+        # so the upsert below used to fail outright.
+        "last_computed_at": datetime.now(timezone.utc).isoformat(),
     }
 
+    existing = await get_style_profile(course_id, exam_type)
     # Preserve a duration read from an earlier paper if this one didn't print one.
-    if printed_duration is None:
-        existing = await get_style_profile(course_id, exam_type)
-        if existing and existing.get("duration_minutes"):
-            profile["duration_minutes"] = existing["duration_minutes"]
+    if printed_duration is None and existing and existing.get("duration_minutes"):
+        profile["duration_minutes"] = existing["duration_minutes"]
+    # Never drop the teacher's blueprint (blueprint.py) when relearning from PYQs.
+    manual = ((existing or {}).get("common_patterns") or {}).get("manual_blueprint")
+    if manual:
+        profile["common_patterns"]["manual_blueprint"] = manual
 
     supabase.table("style_profiles").upsert(
         profile, on_conflict="course_id,exam_type"

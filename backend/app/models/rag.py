@@ -53,11 +53,14 @@ class QuizGenerationRequest(BaseModel):
     It maps to a full GenerationRequest with mode='quiz_generation' and style_aware=False.
     """
     course_id: str
+    # normal = free practice; internal/external = follow that paper style
+    # (falls back to normal when the course has none).
+    quiz_kind: Literal["normal", "internal", "external"] = "normal"
     topic_tags: list[str] = Field(default_factory=list)
     question_count: int = Field(default=5, ge=1, le=50)
     difficulty: Difficulty = "medium"
     question_types: list[QuestionType] = Field(default_factory=lambda: ["mcq", "short_answer"])
-    prompt: Optional[str] = None
+    prompt: Optional[str] = Field(default=None, max_length=1000)
 
     def to_generation_request(self) -> GenerationRequest:
         return GenerationRequest(
