@@ -2,30 +2,14 @@
 // Academix AI — Auth Context
 // Manages authentication state via Supabase Auth
 // ============================================================
-import { createContext, useContext, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { supabase } from '@/lib/supabase'
 import api, { clearApiCache } from '@/lib/api'
 import type { AxiosError } from 'axios'
 import type { User } from '@/lib/types'
+import { AuthContext } from '@/contexts/useAuth'
 
-interface AuthContextType {
-  user: User | null
-  isLoading: boolean
-  signIn: (email: string, password: string) => Promise<void>
-  signInWithCode: (email: string, code: string) => Promise<void>
-  resetPasswordWithCode: (email: string, code: string, newPassword: string) => Promise<void>
-  signOut: () => Promise<void>
-  /** Re-read /auth/me (after editing your profile). */
-  refreshProfile: () => Promise<User | null>
-  /**
-   * True when a Supabase session exists but the profile could not be loaded
-   * because the server was unreachable/erroring (not because access was denied).
-   */
-  profileUnavailable: boolean
-}
-
-const AuthContext = createContext<AuthContextType | null>(null)
 
 const ROLES: ReadonlyArray<User['role']> = ['admin', 'teacher', 'student']
 
@@ -152,10 +136,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   )
-}
-
-export function useAuth() {
-  const context = useContext(AuthContext)
-  if (!context) throw new Error('useAuth must be used within AuthProvider')
-  return context
 }

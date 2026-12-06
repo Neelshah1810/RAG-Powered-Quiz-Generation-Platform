@@ -8,6 +8,16 @@ import type { Course, User, Enrollment } from '@/lib/types'
 import { Plus, Users, BookOpen, Eye, X, Trash2, UserPlus, ChevronDown, Check, Pencil } from 'lucide-react'
 import toast from 'react-hot-toast'
 
+async function fetchCourses(): Promise<Course[] | null> {
+  try {
+    const { data } = await api.get('/courses/')
+    return Array.isArray(data) ? data : []
+  } catch (err) {
+    toastApiError(err, 'Could not load courses')
+    return null
+  }
+}
+
 export default function ManageCoursesPage() {
   const [courses, setCourses] = useState<Course[]>([])
   const [loading, setLoading] = useState(true)
@@ -34,7 +44,12 @@ export default function ManageCoursesPage() {
   const studentDropdownRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    loadCourses()
+    let cancelled = false
+    fetchCourses().then(list => {
+      if (cancelled) return
+      if (list) setCourses(list)
+      setLoading(false)
+    })
     // Per role, so a large student body isn't cut off by a single list limit.
     Promise.allSettled([
       api.get('/users/', { params: { role: 'teacher', limit: 1000 } }),
@@ -42,6 +57,7 @@ export default function ManageCoursesPage() {
     ]).then(results => {
       setAllUsers(results.flatMap(r => (r.status === 'fulfilled' && Array.isArray(r.value.data) ? r.value.data : [])))
     })
+    return () => { cancelled = true }
   }, [])
 
   // Close student dropdown on outside click
@@ -57,10 +73,8 @@ export default function ManageCoursesPage() {
 
   const loadCourses = async () => {
     setLoading(true)
-    try {
-      const { data } = await api.get('/courses/')
-      setCourses(Array.isArray(data) ? data : [])
-    } catch (err) { toastApiError(err, 'Could not load courses') }
+    const list = await fetchCourses()
+    if (list) setCourses(list)
     setLoading(false)
   }
 

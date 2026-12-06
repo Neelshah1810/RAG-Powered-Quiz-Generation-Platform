@@ -5,13 +5,14 @@
 // ============================================================
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import api, { toastApiError, apiErrorMessage } from '@/lib/api'
 import type { Course, StreamItem, Material, Assignment, Enrollment } from '@/lib/types'
 import { ArrowLeft, Upload, Plus, FileText, ClipboardList, Clock, Download, RefreshCw, X, CheckCircle2, AlertCircle, Trash2, BookOpen, Eye, Pencil } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
 import FilePreviewModal from '@/components/common/FilePreviewModal'
+import { displayFileName } from '@/lib/files'
 
 type Tab = 'stream' | 'classwork' | 'my-materials' | 'people'
 
@@ -313,7 +314,7 @@ export default function CoursePage() {
     setAssignPoints(a.max_points)
     setAssignAllowHandIn(Boolean(a.allow_hand_in))
     setAssignAttachments((a.attachment_urls || []).map(url => ({
-      file_url: url, file_name: url.split('/').pop() || 'Attachment', preview_url: '', download_url: '',
+      file_url: url, file_name: displayFileName(url), preview_url: '', download_url: '',
     })))
     setShowAssignment(true)
   }
@@ -707,7 +708,7 @@ export default function CoursePage() {
               {a.attachment_urls && a.attachment_urls.length > 0 && (
                 <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {a.attachment_urls.map((url, idx) => {
-                    const name = url.split('/').pop() || `Attachment ${idx + 1}`
+                    const name = displayFileName(url, `Attachment ${idx + 1}`)
                     return (
                       <div key={idx} style={{
                         display: 'flex', alignItems: 'center', gap: 8,

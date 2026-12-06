@@ -4,11 +4,11 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import api, { cachedGet } from '@/lib/api'
 import { addressName, timeOfDayGreeting } from '@/lib/greeting'
 import type { CalendarEvent, Course } from '@/lib/types'
-import { Sparkles, BookOpen, Calendar, Clock, ChevronRight } from 'lucide-react'
+import { Sparkles, BookOpen, Calendar, ChevronRight } from 'lucide-react'
 import { format } from 'date-fns'
 
 export default function StudentDashboard() {

@@ -2,13 +2,14 @@
 // Academix AI — Sidebar Navigation
 // Fixed per-role nav per PRD §5, Google Workspace-style
 // ============================================================
-import { NavLink } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import { useChat } from '@/contexts/ChatContext'
+import { useEffect, useState } from 'react'
+import { NavLink, useNavigate } from 'react-router-dom'
+import { useAuth } from '@/contexts/useAuth'
+import { useChat } from '@/contexts/useChat'
 import BrandLogo from '@/components/common/BrandLogo'
 import {
   LayoutDashboard, Sparkles, BookOpen, Calendar,
-  Bell, Users, GraduationCap, FileText, MessagesSquare
+  Bell, Users, GraduationCap, MessagesSquare, User as UserIcon, Settings, LogOut
 } from 'lucide-react'
 
 const teacherNav = [
@@ -41,8 +42,27 @@ const adminNav = [
 ]
 
 export default function Sidebar() {
-  const { user } = useAuth()
+  const { user, signOut } = useAuth()
   const { totalUnread } = useChat()
+  const navigate = useNavigate()
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  // Escape closes the account menu.
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menuOpen])
+
+  const go = (to: string) => { setMenuOpen(false); navigate(to) }
+  const handleLogout = async () => {
+    setMenuOpen(false)
+    await signOut()
+    navigate('/login')
+  }
+  const displayName = user?.full_name || user?.email?.split('@')[0] || 'User'
+  const initial = (user?.full_name || user?.email || 'U').trim().charAt(0).toUpperCase()
 
   const navItems =
     user?.role === 'admin' ? adminNav :
@@ -79,26 +99,44 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      {/* User info at bottom */}
-      <div style={{
-        padding: '16px 20px',
-        borderTop: '1px solid var(--color-border)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '12px'
-      }}>
-        <div className="avatar" style={{ width: 32, height: 32, fontSize: 12 }}>
-          {user?.full_name ? user.full_name.trim().charAt(0).toUpperCase() : (user?.email ? user.email.trim().charAt(0).toUpperCase() : 'U')}
-        </div>
-        <div style={{ overflow: 'hidden', flex: 1 }}>
-          <div style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {user?.full_name || user?.email?.split('@')[0] || 'User'}
+      {/* Account: opens Profile / Settings / Sign out */}
+      <button
+        type="button"
+        className={`sidebar-account ${menuOpen ? 'open' : ''}`}
+        onClick={() => setMenuOpen(o => !o)}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        title="Account"
+      >
+        <span className="avatar" style={{ width: 32, height: 32, fontSize: 12 }}>{initial}</span>
+        <span className="sidebar-account-text">
+          <span className="sidebar-account-name">{displayName}</span>
+          <span className="sidebar-account-role">{user?.role}</span>
+        </span>
+      </button>
+
+      {menuOpen && (
+        <>
+          <div className="sidebar-account-backdrop" onClick={() => setMenuOpen(false)} />
+          <div className="card card-elevated sidebar-account-menu" role="menu">
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)' }}>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>{displayName}</div>
+              <div className="text-muted text-small">{user?.email}</div>
+              <span className="badge badge-blue" style={{ marginTop: 4, textTransform: 'capitalize' }}>{user?.role}</span>
+            </div>
+            <button className="nav-item" role="menuitem" onClick={() => go('/profile')}>
+              <UserIcon size={18} /> <span>Profile</span>
+            </button>
+            <button className="nav-item" role="menuitem" onClick={() => go('/settings')}>
+              <Settings size={18} /> <span>Settings</span>
+            </button>
+            <div className="divider" style={{ margin: '4px 0' }} />
+            <button className="nav-item" role="menuitem" onClick={handleLogout} style={{ color: 'var(--color-danger)' }}>
+              <LogOut size={18} /> <span>Sign out</span>
+            </button>
           </div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-3)', textTransform: 'capitalize' }}>
-            {user?.role}
-          </div>
-        </div>
-      </div>
+        </>
+      )}
     </aside>
   )
 }

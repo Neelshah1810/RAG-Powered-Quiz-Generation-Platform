@@ -8,9 +8,9 @@ interface FilePreviewModalProps {
 }
 
 export default function FilePreviewModal({ url, fileName, onClose }: FilePreviewModalProps) {
-  const [content, setContent] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
+  // Text previews are fetched; the result is keyed by URL so switching files
+  // shows "Loading" again without resetting state inside the effect.
+  const [fetched, setFetched] = useState<{ url: string; content: string | null; error: boolean } | null>(null)
 
   const ext = fileName.split('.').pop()?.toLowerCase() || ''
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)
@@ -19,24 +19,22 @@ export default function FilePreviewModal({ url, fileName, onClose }: FilePreview
   const isTextBased = ['txt', 'md', 'csv', 'json', 'log', 'py', 'ipynb', 'js', 'ts', 'jsx', 'tsx', 'html', 'css'].includes(ext)
 
   useEffect(() => {
-    if (isTextBased) {
-      fetch(url)
-        .then(res => {
-          if (!res.ok) throw new Error('Failed to fetch content')
-          return res.text()
-        })
-        .then(text => {
-          setContent(text)
-          setLoading(false)
-        })
-        .catch(() => {
-          setError(true)
-          setLoading(false)
-        })
-    } else {
-      setLoading(false)
-    }
+    if (!isTextBased) return
+    let cancelled = false
+    fetch(url)
+      .then(res => {
+        if (!res.ok) throw new Error('Failed to fetch content')
+        return res.text()
+      })
+      .then(text => { if (!cancelled) setFetched({ url, content: text, error: false }) })
+      .catch(() => { if (!cancelled) setFetched({ url, content: null, error: true }) })
+    return () => { cancelled = true }
   }, [url, isTextBased])
+
+  const current = fetched?.url === url ? fetched : null
+  const loading = isTextBased && !current
+  const error = !!current?.error
+  const content = current?.content ?? null
 
   return (
     <div className="modal-overlay" onClick={onClose} style={{ zIndex: 9999 }}>

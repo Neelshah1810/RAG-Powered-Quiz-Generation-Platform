@@ -1,12 +1,12 @@
 // ============================================================
 // Academix AI — My Profile (all roles)
 // ============================================================
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import toast from 'react-hot-toast'
 import { Building2, Calendar, Loader2, Mail, Phone, Save, Shield, User as UserIcon } from 'lucide-react'
 import { format } from 'date-fns'
 import api from '@/lib/api'
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import { errorDetail, initials } from '@/lib/chat'
 import BrandLogo from '@/components/common/BrandLogo'
 
@@ -19,11 +19,15 @@ export default function ProfilePage() {
   const [phone, setPhone] = useState(user?.phone || '')
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  // Reset the form when the signed-in profile changes (React's
+  // "adjust state while rendering" pattern instead of an effect).
+  const [shownUser, setShownUser] = useState(user)
+  if (user !== shownUser) {
+    setShownUser(user)
     setFullName(user?.full_name || '')
     setDepartment(user?.department || '')
     setPhone(user?.phone || '')
-  }, [user])
+  }
 
   if (!user) return null
 

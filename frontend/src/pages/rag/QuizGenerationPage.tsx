@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, createRef } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, createRef } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import api, { apiErrorMessage, cachedGet } from '@/lib/api'
 import type { Course, GeneratedSet, GeneratedQuestion, BlueprintLookup } from '@/lib/types'
@@ -168,6 +168,11 @@ function groupConversations(list: ConversationSummary[]) {
 
 // ── Page ─────────────────────────────────────────────────────
 
+/** Whole seconds elapsed since a Date.now() timestamp. */
+function secondsSince(start: number): number {
+  return Math.round((Date.now() - start) / 1000)
+}
+
 export default function QuizGenerationPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -186,8 +191,11 @@ export default function QuizGenerationPage() {
   const [examType, setExamType] = useState<ExamKind>('')
   const [generating, setGenerating] = useState(false)
   const [genSeconds, setGenSeconds] = useState(0)
-  const [paperLookup, setPaperLookup] = useState<BlueprintLookup | null>(null)
-  const [paperLoading, setPaperLoading] = useState(false)
+  // Paper-pattern preview, stored with the course+exam it belongs to.
+  const paperKey = examType && courseId ? `${courseId}|${examType}` : null
+  const [paperResult, setPaperResult] = useState<{ key: string; lookup: BlueprintLookup | null } | null>(null)
+  const paperLoading = paperKey !== null && paperResult?.key !== paperKey
+  const paperLookup = paperKey !== null && paperResult?.key === paperKey ? paperResult.lookup : null
 
   // Quiz taking — everything keyed by the quiz message id (a retake is a new message)
   const [answers, setAnswers] = useState<Record<string, Record<string, string>>>({})
@@ -202,7 +210,13 @@ export default function QuizGenerationPage() {
   const [mindmapDocs, setMindmapDocs] = useState<{ id: string; file_name: string }[]>([])
   const [selectedDocId, setSelectedDocId] = useState('')
   const [mindmapTopic, setMindmapTopic] = useState('')
-  const mindmapRefs = useRef<Record<string, React.RefObject<MindmapViewHandle | null>>>({})
+  // One imperative handle per mind-map message (stable map; entries made on first use).
+  const [mindmapRefs] = useState(() => new Map<string, React.RefObject<MindmapViewHandle | null>>())
+  const mindmapRef = (id: string) => {
+    let r = mindmapRefs.get(id)
+    if (!r) { r = createRef<MindmapViewHandle>(); mindmapRefs.set(id, r) }
+    return r
+  }
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -268,22 +282,19 @@ export default function QuizGenerationPage() {
   // Elapsed timer while a quiz is being written.
   useEffect(() => {
     if (!generating) return
-    setGenSeconds(0)
     const t = window.setInterval(() => setGenSeconds(s => s + 1), 1000)
     return () => window.clearInterval(t)
   }, [generating])
 
   // Preview the paper pattern an Internal/External quiz will follow.
   useEffect(() => {
-    if (!examType || !courseId) { setPaperLookup(null); return }
+    if (!paperKey) return
     let cancelled = false
-    setPaperLoading(true)
     api.get(`/rag/blueprint/${courseId}/${examType}`)
-      .then(r => { if (!cancelled) setPaperLookup(r.data) })
-      .catch(() => { if (!cancelled) setPaperLookup(null) })
-      .finally(() => { if (!cancelled) setPaperLoading(false) })
+      .then(r => { if (!cancelled) setPaperResult({ key: paperKey, lookup: r.data }) })
+      .catch(() => { if (!cancelled) setPaperResult({ key: paperKey, lookup: null }) })
     return () => { cancelled = true }
-  }, [examType, courseId])
+  }, [paperKey, courseId, examType])
 
   // Auto-grow the composer.
   useEffect(() => {
@@ -399,6 +410,7 @@ export default function QuizGenerationPage() {
 
     removeForms('quiz_form')
     setGenerating(true)
+    setGenSeconds(0)
     setBusy(true)
     push({ id: uid(), role: 'user', kind: 'text', text: summary })
     push({ id: uid(), role: 'assistant', kind: 'typing', task: 'quiz' })
@@ -480,7 +492,7 @@ export default function QuizGenerationPage() {
       const started = startedAt[msg.id]
       const { data } = await api.post(`/rag/attempts/${attemptId}/submit`, {
         answers: answers[msg.id] || {},
-        time_spent_seconds: started ? Math.round((Date.now() - started) / 1000) : undefined,
+        time_spent_seconds: started ? secondsSince(started) : undefined,
       })
       setOutcomes(prev => ({ ...prev, [msg.id]: {
         score: data.score || 0,
@@ -503,6 +515,7 @@ export default function QuizGenerationPage() {
     const docName = mindmapDocs.find(d => d.id === selectedDocId)?.file_name || 'Document'
     removeForms('mindmap_form')
     setGenerating(true)
+    setGenSeconds(0)
     setBusy(true)
     push({ id: uid(), role: 'user', kind: 'text', text: `Create a mind map of ${docName}${mindmapTopic ? ` — focus: ${mindmapTopic}` : ''}` })
     push({ id: uid(), role: 'assistant', kind: 'typing', task: 'mindmap' })
@@ -522,16 +535,19 @@ export default function QuizGenerationPage() {
 
   // Always reads the latest state, whenever the save actually runs.
   const snapshotRef = useRef<() => { messages: ChatMessage[]; state: SavedState; course_id: string | null }>(() => ({ messages: [], state: {}, course_id: null }))
-  snapshotRef.current = () => {
-    const saved = persistable(messages)
-    const ids = new Set(saved.map(m => m.id))
-    const only = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => ids.has(k)))
-    return {
-      messages: saved,
-      state: { answers: only(answers), attemptByMsg: only(attemptByMsg), outcomes: only(outcomes) },
-      course_id: courseId || null,
+  // Refreshed after every commit (not during render).
+  useLayoutEffect(() => {
+    snapshotRef.current = () => {
+      const saved = persistable(messages)
+      const ids = new Set(saved.map(m => m.id))
+      const only = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => ids.has(k)))
+      return {
+        messages: saved,
+        state: { answers: only(answers), attemptByMsg: only(attemptByMsg), outcomes: only(outcomes) },
+        course_id: courseId || null,
+      }
     }
-  }
+  })
 
   const saveNow = async (): Promise<void> => {
     const snap = snapshotRef.current()
@@ -1101,8 +1117,7 @@ export default function QuizGenerationPage() {
         return renderQuiz(msg)
 
       case 'mindmap': {
-        if (!mindmapRefs.current[msg.id]) mindmapRefs.current[msg.id] = createRef<MindmapViewHandle>()
-        const mmRef = mindmapRefs.current[msg.id]
+        const mmRef = mindmapRef(msg.id)
         return assistantRow(msg.id, (
           <div className="qz-panel">
             <div className="qz-panel-head">

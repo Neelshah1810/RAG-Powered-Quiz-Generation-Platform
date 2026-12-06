@@ -2,9 +2,9 @@
 // Academix AI — Classroom Page
 // Course grid with Google Classroom-style color banner cards
 // ============================================================
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import api, { toastApiError, cachedGet } from '@/lib/api'
+import { toastApiError, cachedGet } from '@/lib/api'
 import type { Course } from '@/lib/types'
 import { Users, BookOpen, X } from 'lucide-react'
 
@@ -16,15 +16,17 @@ export default function ClassroomPage() {
   const [params, setParams] = useSearchParams()
   const q = (params.get('q') || '').trim().toLowerCase()
 
-  const load = () => {
-    setLoading(true)
+  const fetchCourses = useCallback(() => {
     cachedGet('/courses/')
       .then(r => { setCourses(Array.isArray(r.data) ? r.data : []); setFailed(false) })
       .catch(err => { setFailed(true); toastApiError(err, 'Could not load courses') })
       .finally(() => setLoading(false))
-  }
+  }, [])
 
-  useEffect(load, [])
+  useEffect(fetchCourses, [fetchCourses])
+
+  // Retry button: show the spinner again, then refetch.
+  const load = () => { setLoading(true); fetchCourses() }
 
   const visible = q
     ? courses.filter(c => [c.name, c.code, c.department_name, c.description].some(v => (v || '').toLowerCase().includes(q)))
