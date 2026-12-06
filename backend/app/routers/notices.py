@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute
 from app.models.notice import (
     MarkReadRequest,
     NoticeCreate,
@@ -18,7 +19,8 @@ from app.models.notice import (
 )
 from app.services import authz, notice_service
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 @router.get("/", response_model=NoticeListResponse)
@@ -96,7 +98,7 @@ async def mark_as_read(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Mark specific notices as read."""
-    marked = await notice_service.mark_as_read(current_user.id, data.notice_ids)
+    marked = await notice_service.mark_as_read(current_user, data.notice_ids)
     return {
         "marked": marked,
         "unread_count": await notice_service.get_unread_count(current_user),
@@ -107,7 +109,7 @@ async def mark_as_read(
 async def mark_all_as_read(current_user: CurrentUser = Depends(get_current_user)):
     """Mark everything currently visible to the caller as read."""
     marked = await notice_service.mark_all_read(current_user)
-    return {"marked": marked, "unread_count": 0}
+    return {"marked": marked, "unread_count": await notice_service.get_unread_count(current_user)}
 
 
 @router.delete("/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)

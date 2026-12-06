@@ -4,9 +4,9 @@
 // ============================================================
 import { useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import api from '@/lib/api'
-import type { Course, GeneratedSet } from '@/lib/types'
-import { Sparkles, Plus, Trash2, Edit3, Save, CheckCircle, FileText, Download, Layers } from 'lucide-react'
+import api, { toastApiError, cachedGet } from '@/lib/api'
+import type { Course, GeneratedSet, BlueprintLookup } from '@/lib/types'
+import { Sparkles, Plus, Trash2, Save, CheckCircle, FileText, Download, Layers, GraduationCap } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 interface SectionConfig {
@@ -113,15 +113,47 @@ export default function PaperStylePage() {
   const [result, setResult] = useState<GeneratedSet | null>(null)
   const [history, setHistory] = useState<GeneratedSet[]>([])
   const [activeTab, setActiveTab] = useState<'builder' | 'history'>('builder')
+  // Whether this subject + exam type already has a saved pattern (students' quizzes follow it).
+  const [savedPattern, setSavedPattern] = useState<BlueprintLookup | null>(null)
 
   useEffect(() => {
-    api.get('/courses/').then(r => {
-      const list = r.data || []
+    cachedGet('/courses/').then(r => {
+      const list = Array.isArray(r.data) ? r.data : []
       setCourses(list)
       if (list.length > 0) setSelectedCourse(list[0].id)
     })
-    api.get('/rag/sets', { params: { mode: 'paper_style' } }).then(r => setHistory(r.data || []))
+    api.get('/rag/sets', { params: { mode: 'paper_style' } }).then(r => setHistory(Array.isArray(r.data) ? r.data : []))
   }, [])
+
+  // Load the pattern already saved for this subject + exam type, so the teacher
+  // edits it instead of overwriting it with the preset.
+  useEffect(() => {
+    if (!selectedCourse) return
+    let cancelled = false
+    api.get<BlueprintLookup>(`/rag/blueprint/${selectedCourse}/${examType}`)
+      .then(({ data }) => {
+        if (cancelled) return
+        setSavedPattern(data)
+        const bp = data?.blueprint
+        if (data?.exists && bp && bp.source === 'teacher') {
+          setSections(bp.sections.map((sec, i) => ({
+            id: `saved-${i}`,
+            name: sec.label,
+            question_type: sec.question_type,
+            questions_to_attempt: sec.attempt,
+            total_questions: sec.count,
+            marks_per_question: sec.marks_each,
+            bloom_level: sec.bloom_level || 'understand',
+            topic_tag: sec.topic || '',
+          })))
+          if (bp.total_marks) setTotalMarks(bp.total_marks)
+          if (bp.duration_minutes) setDurationMinutes(bp.duration_minutes)
+          if (bp.instructions) setInstructions(bp.instructions)
+        }
+      })
+      .catch(() => { if (!cancelled) setSavedPattern(null) })
+    return () => { cancelled = true }
+  }, [selectedCourse, examType])
 
   const handleExamTypeChange = (type: 'internal' | 'external') => {
     setExamType(type)
@@ -240,10 +272,11 @@ export default function PaperStylePage() {
       })
 
       setResult(data)
-      toast.success(`Paper Style (${examType.toUpperCase()} - ${totalMarks} Marks) saved successfully!`)
-      api.get('/rag/sets', { params: { mode: 'paper_style' } }).then(r => setHistory(r.data || []))
+      api.get<BlueprintLookup>(`/rag/blueprint/${selectedCourse}/${examType}`).then(r => setSavedPattern(r.data)).catch(() => {})
+      toast.success(`${examType === 'internal' ? 'Internal' : 'External'} paper style saved — students' ${examType} quizzes now follow it.`)
+      api.get('/rag/sets', { params: { mode: 'paper_style' } }).then(r => setHistory(Array.isArray(r.data) ? r.data : []))
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to save paper style')
+      toastApiError(err, 'Failed to save paper style')
     }
     setSaving(false)
   }
@@ -314,6 +347,15 @@ Answer Key: ${q.correct_answer || 'N/A'}
                 <p className="text-muted text-small" style={{ marginTop: 2 }}>
                   Choose standard Internal (30 marks) or External (70 marks) layout template:
                 </p>
+                <p style={{ marginTop: 6 }}>
+                  {savedPattern?.exists && savedPattern.blueprint?.source === 'teacher' ? (
+                    <span className="badge badge-green"><CheckCircle size={13} /> Saved — students' {examType} quizzes follow this pattern</span>
+                  ) : savedPattern?.exists ? (
+                    <span className="badge badge-blue">Using a pattern learned from past papers — save to set your own</span>
+                  ) : (
+                    <span className="badge badge-yellow">Not saved yet — students get a normal quiz until you save</span>
+                  )}
+                </p>
               </div>
 
               <div style={{ display: 'flex', gap: 10 }}>
@@ -329,7 +371,7 @@ Answer Key: ${q.correct_answer || 'N/A'}
                   }}
                   onClick={() => handleExamTypeChange('internal')}
                 >
-                  📝 Internal Exam (30 Marks)
+                  <FileText size={16} /> Internal Exam (30 Marks)
                 </button>
                 <button
                   type="button"
@@ -343,7 +385,7 @@ Answer Key: ${q.correct_answer || 'N/A'}
                   }}
                   onClick={() => handleExamTypeChange('external')}
                 >
-                  🎓 External Exam (70 Marks)
+                  <GraduationCap size={16} /> External Exam (70 Marks)
                 </button>
               </div>
             </div>
@@ -716,7 +758,7 @@ Answer Key: ${q.correct_answer || 'N/A'}
               <div className="flex-between" style={{ marginBottom: 16 }}>
                 <div>
                   <span className="badge badge-green">
-                    ✅ {result.status === 'approved' ? 'Approved Paper' : 'Draft Paper'}
+                    <CheckCircle size={16} /> {result.status === 'approved' ? 'Approved Paper' : 'Draft Paper'}
                   </span>
                   <h3 style={{ marginTop: 8 }}>{result.generation_config?.title || paperTitle}</h3>
                   <p className="text-muted text-small">

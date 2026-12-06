@@ -4,11 +4,12 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import { useAuth } from '@/contexts/useAuth'
+import api, { cachedGet } from '@/lib/api'
+import { addressName, timeOfDayGreeting } from '@/lib/greeting'
 import type { CalendarEvent, Course } from '@/lib/types'
-import { Sparkles, BookOpen, Calendar, Users, ChevronRight } from 'lucide-react'
-import { format } from 'date-fns'
+import { Sparkles, BookOpen, Calendar } from 'lucide-react'
+import { format, startOfDay, endOfDay } from 'date-fns'
 
 export default function TeacherDashboard() {
   const { user } = useAuth()
@@ -16,16 +17,21 @@ export default function TeacherDashboard() {
   const [courses, setCourses] = useState<Course[]>([])
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [loading, setLoading] = useState(true)
+  const [todayCount, setTodayCount] = useState(0)
 
   useEffect(() => {
     const load = async () => {
       try {
-        const [c, e] = await Promise.all([
-          api.get('/courses/'),
-          api.get('/scheduler/events', { params: { start_date: new Date().toISOString() } }),
+        const now = new Date()
+        const [c, e, t] = await Promise.allSettled([
+          cachedGet('/courses/'),
+          api.get('/scheduler/events', { params: { start_date: now.toISOString() } }),
+          // Today's count: events overlapping today (local day), not "all future".
+          api.get('/scheduler/events', { params: { start_date: startOfDay(now).toISOString(), end_date: endOfDay(now).toISOString() } }),
         ])
-        setCourses(c.data || [])
-        setEvents((e.data || []).slice(0, 5))
+        if (c.status === 'fulfilled') setCourses(Array.isArray(c.value.data) ? c.value.data : [])
+        if (e.status === 'fulfilled') setEvents(Array.isArray(e.value.data) ? e.value.data.slice(0, 5) : [])
+        if (t.status === 'fulfilled') setTodayCount(Array.isArray(t.value.data) ? t.value.data.length : 0)
       } catch { /* ignore */ }
       setLoading(false)
     }
@@ -36,12 +42,12 @@ export default function TeacherDashboard() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Welcome back, {user?.full_name?.split(' ')[0]}!</h1>
-          <p className="text-muted" style={{ marginTop: 4 }}>Your teaching overview</p>
+          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'Teacher')}</h1>
+          <p className="text-muted" style={{ marginTop: 4 }}>{format(new Date(), 'EEEE, d MMMM')} · Your teaching overview</p>
         </div>
       </div>
 
-      <div className="grid-3" style={{ marginBottom: 24 }}>
+      <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Manual Paper Style Entry */}
         <div
           className="card"
@@ -86,7 +92,7 @@ export default function TeacherDashboard() {
         <div className="card" style={{ padding: 24 }}>
           <Calendar size={28} color="#DB4437" style={{ marginBottom: 12 }} />
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Today's Events</h3>
-          <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>{events.length}</p>
+          <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>{todayCount}</p>
           <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => navigate('/scheduler')}>
             View Calendar
           </button>
@@ -117,11 +123,11 @@ export default function TeacherDashboard() {
                 <div style={{ flex: 1 }}>
                   <div className="font-medium">{event.title}</div>
                   <div className="text-muted text-small">
-                    {event.course_name} · {format(new Date(event.start_at), 'MMM d, h:mm a')}
+                    {event.course_name} · {event.start_at && !isNaN(new Date(event.start_at).getTime()) ? format(new Date(event.start_at), 'MMM d, h:mm a') : 'TBD'}
                   </div>
                 </div>
                 <span className="badge badge-gray" style={{ textTransform: 'capitalize' }}>
-                  {event.event_type.replace('_', ' ')}
+                  {event.event_type?.replace('_', ' ') || 'Event'}
                 </span>
               </div>
             ))}

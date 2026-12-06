@@ -176,6 +176,16 @@ async def update_course(course_id: str, updates: dict) -> dict:
     clean = {k: v for k, v in updates.items() if v is not None}
     if "code" in clean:
         clean["code"] = str(clean["code"]).strip().upper()
+        # Same duplicate check as create_course — otherwise the UNIQUE
+        # constraint surfaces as a 500.
+        clash = (
+            get_supabase_admin().table("courses").select("id")
+            .eq("code", clean["code"]).neq("id", course_id).limit(1).execute().data
+        )
+        if clash:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, f"A course with code {clean['code']} already exists."
+            )
     if not clean:
         return await get_course(course_id) or {}
 
@@ -237,8 +247,26 @@ async def create_section(course_id: str, name: str) -> dict:
     return (result.data or [{}])[0]
 
 
-async def delete_section(section_id: str) -> None:
-    get_supabase_admin().table("sections").delete().eq("id", section_id).execute()
+async def delete_section(course_id: str, section_id: str) -> None:
+    """Delete a section of *this* course (404 if it belongs to another one)."""
+    result = (
+        get_supabase_admin().table("sections").delete()
+        .eq("id", section_id).eq("course_id", course_id).execute()
+    )
+    if not result.data:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Section not found")
+
+
+def assert_section_in_course(course_id: str, section_id: Optional[str]) -> None:
+    """An enrollment may only point at a section of the same course."""
+    if not section_id:
+        return
+    rows = (
+        get_supabase_admin().table("sections").select("id")
+        .eq("id", section_id).eq("course_id", course_id).limit(1).execute().data
+    )
+    if not rows:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That section doesn't belong to this course.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -257,6 +285,7 @@ async def enroll_user(
             status.HTTP_400_BAD_REQUEST,
             "Enrollment role must be 'teacher' or 'student'",
         )
+    assert_section_in_course(course_id, section_id)
 
     supabase = get_supabase_admin()
 
@@ -335,6 +364,7 @@ async def bulk_enroll(
             status.HTTP_400_BAD_REQUEST,
             "Enrollment role must be 'teacher' or 'student'",
         )
+    assert_section_in_course(course_id, section_id)
 
     supabase = get_supabase_admin()
     user_ids = list(dict.fromkeys(uid for uid in user_ids if uid))

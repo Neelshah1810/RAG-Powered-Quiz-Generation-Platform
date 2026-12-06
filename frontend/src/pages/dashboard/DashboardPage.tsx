@@ -2,7 +2,7 @@
 // Academix AI — Dashboard Router
 // Routes to the correct dashboard based on user role
 // ============================================================
-import { useAuth } from '@/contexts/AuthContext'
+import { useAuth } from '@/contexts/useAuth'
 import StudentDashboard from './StudentDashboard'
 import TeacherDashboard from './TeacherDashboard'
 import AdminDashboard from './AdminDashboard'

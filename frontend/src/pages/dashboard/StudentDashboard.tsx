@@ -4,10 +4,11 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import { useAuth } from '@/contexts/useAuth'
+import api, { cachedGet } from '@/lib/api'
+import { addressName, timeOfDayGreeting } from '@/lib/greeting'
 import type { CalendarEvent, Course } from '@/lib/types'
-import { Sparkles, BookOpen, Calendar, Clock, ChevronRight } from 'lucide-react'
+import { Sparkles, BookOpen, Calendar, ChevronRight } from 'lucide-react'
 import { format } from 'date-fns'
 
 export default function StudentDashboard() {
@@ -16,16 +17,21 @@ export default function StudentDashboard() {
   const [courses, setCourses] = useState<Course[]>([])
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [loading, setLoading] = useState(true)
+  const [upcomingCount, setUpcomingCount] = useState(0)
 
   useEffect(() => {
     const load = async () => {
       try {
-        const [c, e] = await Promise.all([
-          api.get('/courses/'),
+        const [c, e] = await Promise.allSettled([
+          cachedGet('/courses/'),
           api.get('/scheduler/events', { params: { start_date: new Date().toISOString() } }),
         ])
-        setCourses(c.data || [])
-        setEvents((e.data || []).slice(0, 5))
+        if (c.status === 'fulfilled') setCourses(Array.isArray(c.value.data) ? c.value.data : [])
+        if (e.status === 'fulfilled') {
+          const all = Array.isArray(e.value.data) ? e.value.data : []
+          setUpcomingCount(all.length)  // the card shows the real total…
+          setEvents(all.slice(0, 5))    // …the list just the next five
+        }
       } catch { /* ignore */ }
       setLoading(false)
     }
@@ -36,12 +42,12 @@ export default function StudentDashboard() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Welcome back, {user?.full_name?.split(' ')[0]}!</h1>
-          <p className="text-muted" style={{ marginTop: 4 }}>Here's what's happening today</p>
+          <h1 className="page-title">{timeOfDayGreeting()}, {addressName(user?.full_name, 'there')}</h1>
+          <p className="text-muted" style={{ marginTop: 4 }}>{format(new Date(), 'EEEE, d MMMM')} · Here's what's happening today</p>
         </div>
       </div>
 
-      <div className="grid-3" style={{ marginBottom: 24 }}>
+      <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Quiz Generation */}
         <div
           className="card"
@@ -83,7 +89,7 @@ export default function StudentDashboard() {
           <Calendar size={28} color="#DB4437" style={{ marginBottom: 12 }} />
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Upcoming Events</h3>
           <p className="text-muted" style={{ fontSize: 32, fontWeight: 700 }}>
-            {events.length}
+            {upcomingCount}
           </p>
           <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => navigate('/scheduler')}>
             View Calendar
@@ -116,11 +122,11 @@ export default function StudentDashboard() {
                 <div style={{ flex: 1 }}>
                   <div className="font-medium">{event.title}</div>
                   <div className="text-muted text-small">
-                    {event.course_name} · {format(new Date(event.start_at), 'MMM d, h:mm a')}
+                    {event.course_name} · {event.start_at && !isNaN(new Date(event.start_at).getTime()) ? format(new Date(event.start_at), 'MMM d, h:mm a') : 'TBD'}
                   </div>
                 </div>
                 <span className="badge badge-gray" style={{ textTransform: 'capitalize' }}>
-                  {event.event_type.replace('_', ' ')}
+                  {event.event_type?.replace('_', ' ') || 'Event'}
                 </span>
               </div>
             ))}

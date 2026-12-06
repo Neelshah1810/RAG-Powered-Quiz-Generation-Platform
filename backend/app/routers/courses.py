@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute
 from app.models.course import (
     BulkEnrollmentCreate,
     BulkEnrollmentResult,
@@ -28,7 +29,8 @@ from app.models.course import (
 )
 from app.services import authz, course_service
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 # ─── Departments ─────────────────────────────────────────────────────────────
@@ -126,7 +128,7 @@ async def delete_section(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     authz.assert_course_staff(course_id, current_user)
-    await course_service.delete_section(section_id)
+    await course_service.delete_section(course_id, section_id)
 
 
 # ─── Enrollments (the People tab) ────────────────────────────────────────────

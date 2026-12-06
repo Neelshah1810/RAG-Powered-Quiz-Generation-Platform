@@ -1,161 +1,227 @@
 """
-Academix AI — Transactional email delivery.
+Academix AI — Transactional email via Gmail (SMTP).
 
-PRD §11 pairs several Notice Board triggers with an email copy, and PRD §7
-names "a transactional email provider (e.g. SendGrid/SES) via Celery worker".
-Celery and Redis are explicitly out of scope for this build, so delivery here
-is a direct SMTP send performed on a background task.
+Used for:
+  * sign-in codes (passwordless login),
+  * password-reset codes,
+  * account invitations when an admin adds a student or teacher,
+  * an email copy of every Notice Board notification.
 
-**When no SMTP host is configured this module is a deliberate no-op**: it logs
-what it *would* have sent and returns. That is a conscious choice over faking
-success — the in-app Notice Board is the surface the product depends on, and
-silently pretending mail was delivered would be worse than not sending it.
+Mail is sent *from* the Gmail account in SMTP_USER. Configure in backend/.env:
 
-To turn delivery on, set in backend/.env:
-
-    SMTP_HOST=smtp.your-provider.com
+    SMTP_HOST=smtp.gmail.com
     SMTP_PORT=587
-    SMTP_USER=...
-    SMTP_PASSWORD=...
-    SMTP_FROM="Academix AI <noreply@your-college.edu>"
+    SMTP_USER=you@gmail.com
+    SMTP_PASSWORD=<16-character Google App Password>
+    EMAIL_FROM_NAME=Academix AI
 
-Without a queue there is no retry-on-failure, so a send that fails is logged
-and dropped. Restoring the PRD's reliability guarantee means reinstating the
-Celery worker.
+The password must be a Google App Password (myaccount.google.com/apppasswords,
+which needs 2-Step Verification on), not the normal Gmail password. Any other
+SMTP server works the same way.
+
+When SMTP is not configured this module is a logged no-op. The in-app Notice
+Board is the surface the product depends on; email is a copy.
+
+Notification fan-out runs on a small background pool so posting a notice never
+waits on Gmail. Sign-in and reset codes are sent inline so the user hears
+straight away if delivery failed.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import smtplib
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
-from typing import Optional
+from email.utils import formataddr
+from typing import Any, Callable, Optional
 
+from app.config import get_settings
 from app.database import get_supabase_admin
+from app.services import email_templates
 
 logger = logging.getLogger(__name__)
 
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="email")
 
-def _smtp_config() -> Optional[dict]:
-    """SMTP settings from the environment, or None when unconfigured."""
-    host = os.environ.get("SMTP_HOST", "").strip()
-    if not host:
-        return None
-    return {
-        "host": host,
-        "port": int(os.environ.get("SMTP_PORT", "587")),
-        "user": os.environ.get("SMTP_USER", "").strip(),
-        "password": os.environ.get("SMTP_PASSWORD", ""),
-        "sender": os.environ.get("SMTP_FROM", "").strip()
-        or os.environ.get("SMTP_USER", "").strip(),
-        "use_tls": os.environ.get("SMTP_USE_TLS", "true").lower() != "false",
-    }
+
+class EmailError(RuntimeError):
+    """Delivery failed; the message is safe to show a user."""
 
 
 def is_configured() -> bool:
-    return _smtp_config() is not None
+    st = get_settings()
+    return bool(st.SMTP_HOST.strip() and st.SMTP_USER.strip() and st.SMTP_PASSWORD.strip())
 
 
-def _resolve_recipients(notice: dict) -> list[str]:
+def _sender() -> str:
+    # Gmail rewrites any other From address to the signed-in account, so always
+    # send as that account, with a friendly display name.
+    st = get_settings()
+    return formataddr((st.EMAIL_FROM_NAME.strip() or st.APP_NAME, st.SMTP_USER.strip()))
+
+
+def _message(to: str, subject: str, html: str, text: str, tag: str) -> dict[str, Any]:
+    return {"from": _sender(), "to": to, "subject": subject, "html": html, "text": text, "tag": tag}
+
+
+def _smtp_send(messages: list[dict[str, Any]]) -> int:
+    """Send messages over one SMTP connection. Returns how many were accepted."""
+    st = get_settings()
+    sent = 0
+    try:
+        if st.SMTP_PORT == 465:
+            server: smtplib.SMTP = smtplib.SMTP_SSL(st.SMTP_HOST, st.SMTP_PORT, timeout=20)
+        else:
+            server = smtplib.SMTP(st.SMTP_HOST, st.SMTP_PORT, timeout=20)
+            server.starttls()
+        with server:
+            # App Passwords are shown with spaces; Gmail wants them without.
+            server.login(st.SMTP_USER.strip(), st.SMTP_PASSWORD.replace(" ", ""))
+            for msg in messages:
+                mail = EmailMessage()
+                mail["Subject"] = msg["subject"]
+                mail["From"] = msg["from"]
+                mail["To"] = msg["to"]
+                mail.set_content(msg["text"])
+                mail.add_alternative(msg["html"], subtype="html")
+                try:
+                    server.send_message(mail)
+                    sent += 1
+                except smtplib.SMTPException as exc:
+                    logger.warning("SMTP refused %s: %s", msg["to"], exc)
+    except smtplib.SMTPAuthenticationError as exc:
+        logger.error("SMTP login failed for %s (Gmail needs an App Password): %s", st.SMTP_USER, exc)
+        raise EmailError("The email account's login was rejected. Check the SMTP settings.") from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        logger.error("SMTP delivery failed: %s", exc)
+        raise EmailError("The email service is unreachable. Please try again in a minute.") from exc
+    return sent
+
+
+def send(to: str, subject: str, html: str, text: str, *, tag: str = "transactional") -> bool:
+    """Send one email. Raises EmailError on failure (callers decide what to show)."""
+    if not is_configured():
+        logger.info("Email not configured; would have sent %r to %s", subject, to)
+        return False
+    if not _smtp_send([_message(to, subject, html, text, tag)]):
+        raise EmailError("We couldn't send the email right now. Please try again shortly.")
+    logger.info("Emailed %r to %s", subject, to)
+    return True
+
+
+def send_many(messages: list[dict[str, Any]]) -> int:
+    """Send personalised messages over one connection. Never raises."""
+    if not messages:
+        return 0
+    if not is_configured():
+        logger.info("Email not configured; skipping %d message(s)", len(messages))
+        return 0
+    try:
+        sent = _smtp_send(messages)
+    except EmailError:
+        return 0
+    logger.info("Emailed %d of %d message(s)", sent, len(messages))
+    return sent
+
+
+def in_background(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+    """Run a send off the request path; failures are logged, never raised."""
+    def run() -> None:
+        try:
+            fn(*args, **kwargs)
+        except Exception:
+            logger.exception("Background email task %s failed", getattr(fn, "__name__", fn))
+    _pool.submit(run)
+
+
+# ── Auth emails ───────────────────────────────────────────────────────
+
+
+def send_login_code(email: str, name: Optional[str], code: str) -> None:
+    subject, html, text = email_templates.login_code(
+        name=name, code=code, minutes=get_settings().EMAIL_OTP_EXPIRY_MINUTES)
+    send(email, subject, html, text, tag="login_code")
+
+
+def send_password_reset(email: str, name: Optional[str], code: str) -> None:
+    subject, html, text = email_templates.password_reset(
+        name=name, code=code, minutes=get_settings().EMAIL_OTP_EXPIRY_MINUTES)
+    send(email, subject, html, text, tag="password_reset")
+
+
+def send_invitation(email: str, name: Optional[str], role: str, invited_by: Optional[str]) -> None:
+    subject, html, text = email_templates.invitation(
+        name=name, email=email, role=role, invited_by=invited_by)
+    send(email, subject, html, text, tag="invitation")
+
+
+# ── Notice Board ──────────────────────────────────────────────────────
+
+
+def _resolve_recipients(notice: dict) -> list[dict]:
     """
-    Work out who should receive an email copy of a notice.
+    Profiles (email, full_name) entitled to see a notice.
 
-    Mirrors the visibility rules in `notice_service.list_notices` so the email
-    audience can never be wider than the in-app audience.
+    Mirrors the visibility rules in `notice_service.list_notices`, so the email
+    audience is never wider than the in-app audience.
     """
     supabase = get_supabase_admin()
+    columns = "id, email, full_name"
 
     if notice.get("target_user_id"):
-        result = (
-            supabase.table("profiles")
-            .select("email")
-            .eq("id", notice["target_user_id"])
-            .execute()
-        )
-        return [r["email"] for r in (result.data or []) if r.get("email")]
+        return supabase.table("profiles").select(columns).eq("id", notice["target_user_id"]).execute().data or []
 
     if notice.get("course_id"):
-        enrollments = (
-            supabase.table("enrollments")
-            .select("user_id")
-            .eq("course_id", notice["course_id"])
-            .execute()
-        )
-        user_ids = [r["user_id"] for r in (enrollments.data or [])]
-        if not user_ids:
+        enrolled = supabase.table("enrollments").select("user_id").eq("course_id", notice["course_id"]).execute().data or []
+        ids = [r["user_id"] for r in enrolled]
+        if not ids:
             return []
-        profiles = (
-            supabase.table("profiles").select("email").in_("id", user_ids).execute()
-        )
-        return [r["email"] for r in (profiles.data or []) if r.get("email")]
+        return supabase.table("profiles").select(columns).in_("id", ids).execute().data or []
 
     roles = notice.get("target_roles") or ["admin", "teacher", "student"]
-    profiles = supabase.table("profiles").select("email").in_("role", roles).execute()
-    return [r["email"] for r in (profiles.data or []) if r.get("email")]
+    return supabase.table("profiles").select(columns).in_("role", roles).execute().data or []
+
+
+def _notice_context(notice: dict) -> tuple[Optional[str], Optional[str]]:
+    supabase = get_supabase_admin()
+    course = author = None
+    if notice.get("course_id"):
+        rows = supabase.table("courses").select("name, code").eq("id", notice["course_id"]).limit(1).execute().data
+        if rows:
+            course = f"{rows[0]['name']} ({rows[0]['code']})" if rows[0].get("code") else rows[0]["name"]
+    if notice.get("author_id"):
+        rows = supabase.table("profiles").select("full_name").eq("id", notice["author_id"]).limit(1).execute().data
+        if rows:
+            author = rows[0].get("full_name")
+    return course, author
+
+
+def deliver_notice_now(notice: dict) -> int:
+    """Email a notice to everyone who can see it (except its author)."""
+    recipients = [
+        r for r in _resolve_recipients(notice)
+        if r.get("email") and "@" in r["email"] and r.get("id") != notice.get("author_id")
+    ]
+    seen: set[str] = set()
+    unique = [r for r in recipients if not (r["email"].lower() in seen or seen.add(r["email"].lower()))]
+    if not unique:
+        return 0
+    course, author = _notice_context(notice)
+    messages = []
+    for person in unique:
+        subject, html, text = email_templates.notice(
+            name=person.get("full_name"), title=notice.get("title") or "Notice",
+            body_text=notice.get("body") or "", notice_type=notice.get("notice_type") or "announcement",
+            course=course, author=author,
+        )
+        messages.append(_message(person["email"], subject, html, text, "notice"))
+    return send_many(messages)
 
 
 async def deliver_notice(notice: dict) -> int:
-    """
-    Email a notice to everyone entitled to see it.
-
-    Returns the number of recipients sent to (0 when email is off).
-    """
-    recipients = _resolve_recipients(notice)
-    if not recipients:
+    """Queue the email copy of a notice; returns immediately."""
+    if not is_configured():
         return 0
-
-    subject = f"[Academix AI] {notice.get('title', 'Notice')}"
-    body = (
-        f"{notice.get('title', '')}\n\n"
-        f"{notice.get('body', '')}\n\n"
-        f"--\nYou are receiving this because you are a member of this course or "
-        f"institute on Academix AI. Sign in to see the full Notice Board."
-    )
-
-    return await send_email(recipients, subject, body)
-
-
-async def send_email(recipients: list[str], subject: str, body: str) -> int:
-    """
-    Send one message to many recipients (BCC, so addresses are not disclosed).
-
-    Never raises: callers are notification paths whose primary action has
-    already succeeded.
-    """
-    recipients = [r for r in dict.fromkeys(recipients) if r and "@" in r]
-    if not recipients:
-        return 0
-
-    config = _smtp_config()
-    if config is None:
-        logger.info(
-            "Email not configured — skipping %r to %d recipient(s). "
-            "Set SMTP_HOST in backend/.env to enable delivery.",
-            subject,
-            len(recipients),
-        )
-        return 0
-
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = config["sender"] or "noreply@academix.local"
-    message["To"] = config["sender"] or "undisclosed-recipients:;"
-    message["Bcc"] = ", ".join(recipients)
-    message.set_content(body)
-
-    try:
-        with smtplib.SMTP(config["host"], config["port"], timeout=20) as server:
-            if config["use_tls"]:
-                server.starttls()
-            if config["user"]:
-                server.login(config["user"], config["password"])
-            server.send_message(message)
-    except Exception as exc:
-        # No queue means no retry. Log loudly enough to be noticed in ops.
-        logger.error("SMTP delivery of %r failed for %d recipient(s): %s",
-                     subject, len(recipients), exc)
-        return 0
-
-    logger.info("Emailed %r to %d recipient(s)", subject, len(recipients))
-    return len(recipients)
+    in_background(deliver_notice_now, notice)
+    return 0

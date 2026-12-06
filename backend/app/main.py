@@ -8,13 +8,14 @@ Run with: uvicorn app.main:app --reload --port 8000
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 import os
 
 # Fix for OpenMP runtime crash on Windows when loading embedding models
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 from app.config import get_settings
-from app.routers import auth, users, courses, classroom, scheduler, notices, rag
+from app.routers import auth, users, courses, classroom, scheduler, notices, rag, chat, tutor_chats
 
 
 @asynccontextmanager
@@ -34,8 +35,8 @@ async def lifespan(app: FastAPI):
     if settings.PRELOAD_EMBEDDING_MODEL:
         try:
             from app.services.rag.embeddings import get_embedding_model
-            get_embedding_model()
-            print(f"   [+] Embedding model loaded: {settings.EMBEDDING_MODEL}")
+            provider = get_embedding_model()
+            print(f"   [+] Embedding provider loaded: {provider.describe()}")
         except Exception as e:
             print(f"   [!] Embedding model failed to load: {e}")
             print(f"      RAG features will not work until this is resolved.")
@@ -61,14 +62,14 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
+    # --- Compression: JSON lists (stream, materials, chat history) shrink ~5-10x.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
     # --- CORS Middleware ---
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            settings.FRONTEND_URL,
-            "http://localhost:5173",  # Vite dev server
-            "http://localhost:3000",  # Fallback
-        ],
+        allow_origins=settings.cors_origins,
+        allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -81,7 +82,10 @@ def create_app() -> FastAPI:
     app.include_router(classroom.router, prefix="/api/classroom", tags=["Classroom"])
     app.include_router(scheduler.router, prefix="/api/scheduler", tags=["Scheduler"])
     app.include_router(notices.router, prefix="/api/notices", tags=["Notice Board"])
+    # Mounted before the RAG router so /api/rag/conversations is matched here.
+    app.include_router(tutor_chats.router, prefix="/api/rag/conversations", tags=["Tutor Chats"])
     app.include_router(rag.router, prefix="/api/rag", tags=["RAG Engine"])
+    app.include_router(chat.router, prefix="/api/chat", tags=["Chat"])
 
     # --- Health Check ---
     @app.get("/api/health", tags=["System"])

@@ -172,7 +172,9 @@ async def refresh_session(refresh_token: str) -> dict:
 async def sign_out(access_token: str) -> None:
     """Revoke a session server-side. Best effort — the client clears its own."""
     try:
-        get_supabase_admin().auth.admin.sign_out(access_token)
+        # scope="local": end THIS session only (the library default is global,
+        # which would sign the user out on every device).
+        get_supabase_admin().auth.admin.sign_out(access_token, "local")
     except Exception as exc:
         logger.debug("Server-side sign-out was a no-op: %s", exc)
 
@@ -278,3 +280,77 @@ async def delete_user(user_id: str) -> None:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"Could not delete the account: {message}"
         ) from exc
+
+
+# ── Email codes: passwordless sign-in and password reset ──────────────
+#
+# Supabase Auth generates and verifies the one-time codes (expiry, single use,
+# attempt limits); we only deliver them with our own branded email. The admin
+# `generate_link` call never sends Supabase's default email. The browser then
+# verifies the code with supabase-js `verifyOtp`, which returns a session.
+
+import threading
+import time
+from collections import defaultdict, deque
+
+CODE_COOLDOWN_SECONDS = 45
+CODE_MAX_PER_HOUR = 6
+_code_requests: dict[str, deque] = defaultdict(deque)
+_code_lock = threading.Lock()
+
+
+def _throttle(key: str) -> None:
+    """Per-address limit so the endpoint can't be used to spam an inbox."""
+    now = time.monotonic()
+    with _code_lock:
+        hits = _code_requests[key]
+        while hits and now - hits[0] > 3600:
+            hits.popleft()
+        if hits and now - hits[-1] < CODE_COOLDOWN_SECONDS:
+            wait = int(CODE_COOLDOWN_SECONDS - (now - hits[-1])) + 1
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                f"Please wait {wait} seconds before asking for another code.")
+        if len(hits) >= CODE_MAX_PER_HOUR:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                "Too many codes requested for this email. Try again in an hour.")
+        hits.append(now)
+
+
+async def send_email_code(email: str, purpose: str) -> None:
+    """
+    Email a sign-in ("login") or password-reset ("reset") code.
+
+    Returns silently for unknown addresses so the endpoint can't be used to
+    discover who has an account.
+    """
+    from app.services import email_service
+
+    email = email.strip().lower()
+    _throttle(f"{purpose}:{email}")
+
+    if not email_service.is_configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Email sign-in isn't set up on this server yet. Use your password.")
+
+    supabase = get_supabase_admin()
+    rows = supabase.table("profiles").select("id, full_name").eq("email", email).limit(1).execute().data
+    if not rows:
+        logger.info("Code requested for unknown address %s", email)
+        return
+
+    link_type = "magiclink" if purpose == "login" else "recovery"
+    try:
+        generated = supabase.auth.admin.generate_link({"type": link_type, "email": email})
+        code = generated.properties.email_otp
+    except Exception as exc:
+        logger.error("Could not generate a %s code for %s: %s", purpose, email, exc)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                            "We couldn't create a code right now. Please try again.") from exc
+
+    try:
+        if purpose == "login":
+            email_service.send_login_code(email, rows[0].get("full_name"), code)
+        else:
+            email_service.send_password_reset(email, rows[0].get("full_name"), code)
+    except email_service.EmailError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc

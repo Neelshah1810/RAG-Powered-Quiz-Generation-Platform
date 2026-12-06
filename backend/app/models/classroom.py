@@ -26,7 +26,7 @@ class AnnouncementCreate(BaseModel):
 class AnnouncementResponse(BaseModel):
     id: str
     course_id: str
-    posted_by: str
+    posted_by: Optional[str] = None  # NULL once the author account is deleted
     text: str
     attachment_urls: list[str] = Field(default_factory=list)
     posted_at: Optional[datetime] = None
@@ -39,7 +39,7 @@ class AnnouncementResponse(BaseModel):
 class MaterialResponse(BaseModel):
     id: str
     course_id: str
-    uploaded_by: str
+    uploaded_by: Optional[str] = None  # NULL once the author account is deleted
     title: str
     description: Optional[str] = None
     file_url: str
@@ -60,11 +60,23 @@ class MaterialResponse(BaseModel):
 
 class DownloadResponse(BaseModel):
     download_url: str
+    preview_url: Optional[str] = None
     file_name: str
     expires_in_seconds: int
 
 
 # ── Assignments ──────────────────────────────────────────────────────────────
+
+def _require_timezone(value: Optional[datetime]) -> Optional[datetime]:
+    """
+    A due date without an offset ("2026-12-10T23:59") would be stored as UTC
+    and shift by the teacher's UTC offset. Clients must send an ISO time with
+    an offset (e.g. `new Date(local).toISOString()`).
+    """
+    if value is not None and value.tzinfo is None:
+        raise ValueError("due_at must include a timezone offset (send an ISO 8601 UTC time)")
+    return value
+
 
 class AssignmentCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
@@ -73,6 +85,12 @@ class AssignmentCreate(BaseModel):
     due_at: Optional[datetime] = None
     max_points: int = Field(default=100, ge=1, le=1000)
     topic_tag: Optional[str] = None
+    allow_hand_in: bool = False
+
+    @field_validator("due_at")
+    @classmethod
+    def _aware_due(cls, value: Optional[datetime]) -> Optional[datetime]:
+        return _require_timezone(value)
 
 
 class AssignmentUpdate(BaseModel):
@@ -82,21 +100,28 @@ class AssignmentUpdate(BaseModel):
     due_at: Optional[datetime] = None
     max_points: Optional[int] = Field(default=None, ge=1, le=1000)
     topic_tag: Optional[str] = None
+    allow_hand_in: Optional[bool] = None
     # Explicitly clear a due date — `due_at: None` alone is indistinguishable
     # from "not supplied" once optional fields are stripped.
     clear_due_date: bool = False
+
+    @field_validator("due_at")
+    @classmethod
+    def _aware_due(cls, value: Optional[datetime]) -> Optional[datetime]:
+        return _require_timezone(value)
 
 
 class AssignmentResponse(BaseModel):
     id: str
     course_id: str
-    created_by: str
+    created_by: Optional[str] = None  # NULL once the author account is deleted
     title: str
     instructions: Optional[str] = None
     attachment_urls: list[str] = Field(default_factory=list)
     due_at: Optional[datetime] = None
     max_points: int = 100
     topic_tag: Optional[str] = None
+    allow_hand_in: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     author_name: Optional[str] = None
@@ -123,7 +148,7 @@ class GradeResponse(BaseModel):
     submission_id: str
     points_awarded: float
     feedback_text: Optional[str] = None
-    graded_by: str
+    graded_by: Optional[str] = None  # NULL once the author account is deleted
     graded_at: Optional[datetime] = None
 
 
@@ -137,6 +162,8 @@ class SubmissionResponse(BaseModel):
     text_response: Optional[str] = None
     submitted_at: Optional[datetime] = None
     status: str = "submitted"
+    # Submitted after the due date (kept after grading, unlike status "late").
+    is_late: bool = False
     student_name: Optional[str] = None
     student_email: Optional[str] = None
     student_avatar: Optional[str] = None

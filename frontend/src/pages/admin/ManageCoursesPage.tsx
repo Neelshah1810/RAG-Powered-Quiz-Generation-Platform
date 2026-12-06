@@ -3,10 +3,20 @@
 // Course CRUD, enrollment, View Details modal
 // ============================================================
 import { useState, useEffect, useRef } from 'react'
-import api from '@/lib/api'
+import api, { toastApiError } from '@/lib/api'
 import type { Course, User, Enrollment } from '@/lib/types'
-import { Plus, Users, BookOpen, Eye, X, Trash2, UserPlus, ChevronDown, Check } from 'lucide-react'
+import { Plus, Users, BookOpen, Eye, X, Trash2, UserPlus, ChevronDown, Check, Pencil } from 'lucide-react'
 import toast from 'react-hot-toast'
+
+async function fetchCourses(): Promise<Course[] | null> {
+  try {
+    const { data } = await api.get('/courses/')
+    return Array.isArray(data) ? data : []
+  } catch (err) {
+    toastApiError(err, 'Could not load courses')
+    return null
+  }
+}
 
 export default function ManageCoursesPage() {
   const [courses, setCourses] = useState<Course[]>([])
@@ -21,6 +31,9 @@ export default function ManageCoursesPage() {
   const [formCode, setFormCode] = useState('')
   const [formSemester, setFormSemester] = useState('')
   const [formDesc, setFormDesc] = useState('')
+  // Course being edited in the create/edit modal (null = creating).
+  const [editingCourse, setEditingCourse] = useState<Course | null>(null)
+  const [savingCourse, setSavingCourse] = useState(false)
 
   // Enroll state — separate teacher (single) and student (multi-select)
   const [enrollTeacherId, setEnrollTeacherId] = useState('')
@@ -31,8 +44,20 @@ export default function ManageCoursesPage() {
   const studentDropdownRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    loadCourses()
-    api.get('/users/').then(r => setAllUsers(r.data || []))
+    let cancelled = false
+    fetchCourses().then(list => {
+      if (cancelled) return
+      if (list) setCourses(list)
+      setLoading(false)
+    })
+    // Per role, so a large student body isn't cut off by a single list limit.
+    Promise.allSettled([
+      api.get('/users/', { params: { role: 'teacher', limit: 1000 } }),
+      api.get('/users/', { params: { role: 'student', limit: 1000 } }),
+    ]).then(results => {
+      setAllUsers(results.flatMap(r => (r.status === 'fulfilled' && Array.isArray(r.value.data) ? r.value.data : [])))
+    })
+    return () => { cancelled = true }
   }, [])
 
   // Close student dropdown on outside click
@@ -48,34 +73,57 @@ export default function ManageCoursesPage() {
 
   const loadCourses = async () => {
     setLoading(true)
-    try {
-      const { data } = await api.get('/courses/')
-      setCourses(data || [])
-    } catch { /* ignore */ }
+    const list = await fetchCourses()
+    if (list) setCourses(list)
     setLoading(false)
   }
 
   const loadEnrollments = async (courseId: string) => {
     try {
       const { data } = await api.get(`/courses/${courseId}/enrollments`)
-      setEnrollments(data || [])
+      setEnrollments(Array.isArray(data) ? data : [])
     } catch { setEnrollments([]) }
   }
 
-  const createCourse = async () => {
-    if (!formName || !formCode) { toast.error('Name and code are required'); return }
+  const openCreateCourse = () => {
+    setEditingCourse(null)
+    setFormName(''); setFormCode(''); setFormSemester(''); setFormDesc('')
+    setShowCreate(true)
+  }
+
+  const openEditCourse = (c: Course) => {
+    setEditingCourse(c)
+    setFormName(c.name); setFormCode(c.code)
+    setFormSemester(c.semester ? String(c.semester) : '')
+    setFormDesc(c.description || '')
+    setShowCreate(true)
+  }
+
+  const saveCourse = async () => {
+    if (!formName.trim() || !formCode.trim()) { toast.error('Name and code are required'); return }
+    const sem = formSemester ? Number(formSemester) : null
+    if (sem !== null && (!Number.isInteger(sem) || sem < 1 || sem > 12)) {
+      toast.error('Semester must be a whole number from 1 to 12')
+      return
+    }
+    const body = { name: formName.trim(), code: formCode.trim(), semester: sem, description: formDesc.trim() || null }
+    setSavingCourse(true)
     try {
-      await api.post('/courses/', {
-        name: formName, code: formCode,
-        semester: formSemester ? Number(formSemester) : null,
-        description: formDesc || null,
-      })
-      toast.success('Course created')
+      if (editingCourse) {
+        await api.patch(`/courses/${editingCourse.id}`, body)
+        toast.success('Course updated')
+      } else {
+        await api.post('/courses/', body)
+        toast.success('Course created')
+      }
       setShowCreate(false)
+      setEditingCourse(null)
       setFormName(''); setFormCode(''); setFormSemester(''); setFormDesc('')
       loadCourses()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to create')
+      toastApiError(err, editingCourse ? 'Failed to update course' : 'Failed to create course')
+    } finally {
+      setSavingCourse(false)
     }
   }
 
@@ -92,9 +140,9 @@ export default function ManageCoursesPage() {
       toast.success('Teacher enrolled')
       setEnrollTeacherId('')
       loadCourses()
-      if (showDetails === courseId) loadEnrollments(courseId)
+      loadEnrollments(courseId)
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to enroll teacher')
+      toastApiError(err, 'Failed to enroll teacher')
     }
     setEnrolling(false)
   }
@@ -110,19 +158,25 @@ export default function ManageCoursesPage() {
           user_id: enrollStudentIds[0],
           role: 'student',
         })
+        toast.success('1 student enrolled')
       } else {
-        await api.post(`/courses/${courseId}/enroll/bulk`, {
+        const { data } = await api.post(`/courses/${courseId}/enroll/bulk`, {
           user_ids: enrollStudentIds,
           role: 'student',
         })
+        // Report what actually happened, not how many were selected.
+        const parts = [`${data?.enrolled ?? 0} enrolled`]
+        if (data?.skipped) parts.push(`${data.skipped} already enrolled`)
+        const errs = Array.isArray(data?.errors) ? data.errors.length : 0
+        if (errs) parts.push(`${errs} failed`)
+        ;(errs ? toast.error : toast.success)(parts.join(' · '))
       }
-      toast.success(`${enrollStudentIds.length} student(s) enrolled`)
       setEnrollStudentIds([])
       setStudentSearchTerm('')
       loadCourses()
-      if (showDetails === courseId) loadEnrollments(courseId)
+      loadEnrollments(courseId)
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to enroll students')
+      toastApiError(err, 'Failed to enroll students')
     }
     setEnrolling(false)
   }
@@ -135,7 +189,7 @@ export default function ManageCoursesPage() {
       loadEnrollments(courseId)
       loadCourses()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to remove')
+      toastApiError(err, 'Failed to remove')
     }
   }
 
@@ -146,7 +200,7 @@ export default function ManageCoursesPage() {
       toast.success('Course deleted')
       loadCourses()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to delete course')
+      toastApiError(err, 'Failed to delete course')
     }
   }
 
@@ -156,6 +210,9 @@ export default function ManageCoursesPage() {
   }
 
   const openEnrollModal = (courseId: string) => {
+    // Load THIS course's roster so already-enrolled people are hidden.
+    setEnrollments([])
+    void loadEnrollments(courseId)
     setShowEnroll(courseId)
     setEnrollTeacherId('')
     setEnrollStudentIds([])
@@ -174,8 +231,8 @@ export default function ManageCoursesPage() {
   // Filtered students for the multi-select dropdown search
   const filteredStudents = studentSearchTerm
     ? availableStudents.filter(u =>
-        u.full_name.toLowerCase().includes(studentSearchTerm.toLowerCase()) ||
-        u.email.toLowerCase().includes(studentSearchTerm.toLowerCase())
+        (u.full_name || '').toLowerCase().includes(studentSearchTerm.toLowerCase()) ||
+        (u.email || '').toLowerCase().includes(studentSearchTerm.toLowerCase())
       )
     : availableStudents
 
@@ -191,7 +248,7 @@ export default function ManageCoursesPage() {
     <div>
       <div className="page-header">
         <h1 className="page-title">Manage Courses</h1>
-        <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
+        <button className="btn btn-primary" onClick={openCreateCourse}>
           <Plus size={16} /> New Course
         </button>
       </div>
@@ -204,10 +261,10 @@ export default function ManageCoursesPage() {
         <div className="card flex-center" style={{ padding: 60, flexDirection: 'column', gap: 12 }}>
           <BookOpen size={48} color="var(--color-text-3)" />
           <p className="text-muted">No courses created yet</p>
-          <button className="btn btn-primary" onClick={() => setShowCreate(true)}>Create First Course</button>
+          <button className="btn btn-primary" onClick={openCreateCourse}>Create First Course</button>
         </div>
       ) : (
-        <div className="grid-3">
+        <div className="grid-3 stagger">
           {courses.map(course => (
             <div key={course.id} className="card" style={{ overflow: 'hidden' }}>
               <div style={{ background: course.banner_color, padding: '16px 20px', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -215,6 +272,14 @@ export default function ManageCoursesPage() {
                   <h3 style={{ color: 'white', fontSize: 16 }}>{course.name}</h3>
                   <p style={{ opacity: 0.8, fontSize: 12, marginTop: 2 }}>{course.code}</p>
                 </div>
+                <button
+                  className="btn btn-ghost btn-icon"
+                  style={{ color: 'white', padding: 4, height: 'auto', width: 'auto', opacity: 0.9 }}
+                  title="Edit Course"
+                  onClick={(e) => { e.stopPropagation(); openEditCourse(course) }}
+                >
+                  <Pencil size={16} />
+                </button>
                 <button
                   className="btn btn-ghost btn-icon"
                   style={{ color: 'white', padding: 4, height: 'auto', width: 'auto', opacity: 0.9 }}
@@ -361,8 +426,8 @@ export default function ManageCoursesPage() {
         <div className="modal-overlay" onClick={() => setShowCreate(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Create Course</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
+              <h3>{editingCourse ? 'Edit Course' : 'Create Course'}</h3>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">
@@ -378,7 +443,7 @@ export default function ManageCoursesPage() {
                 </div>
                 <div className="input-group">
                   <label className="input-label">Semester</label>
-                  <input className="input" type="number" value={formSemester}
+                  <input className="input" type="number" min={1} max={12} value={formSemester}
                     onChange={e => setFormSemester(e.target.value)} placeholder="e.g. 5" />
                 </div>
               </div>
@@ -389,7 +454,9 @@ export default function ManageCoursesPage() {
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setShowCreate(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={createCourse}>Create</button>
+              <button className="btn btn-primary" onClick={saveCourse} disabled={savingCourse}>
+                {savingCourse ? 'Saving…' : editingCourse ? 'Save changes' : 'Create'}
+              </button>
             </div>
           </div>
         </div>
@@ -406,7 +473,7 @@ export default function ManageCoursesPage() {
                   {courses.find(c => c.id === showEnroll)?.name || 'Course'}
                 </span>
               </div>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowEnroll(null)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowEnroll(null)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
 

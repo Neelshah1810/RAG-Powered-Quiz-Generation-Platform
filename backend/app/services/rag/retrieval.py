@@ -56,6 +56,19 @@ def _merge_chunks(*groups: list[SourceChunk], limit: int) -> list[SourceChunk]:
     return merged
 
 
+def _course_only(chunks: list[SourceChunk]) -> list[SourceChunk]:
+    """
+    Drop students' private uploads from course-wide results.
+
+    Course-wide searches (match_chunks without p_uploaded_by, and the corpus
+    sample) return every chunk in the course, including other students'
+    `student_personal` notes, which then leaked into chat sources and quiz
+    context. Private chunks reach a student only through
+    `_student_personal_chunks`, which filters by owner.
+    """
+    return [c for c in chunks if c.source_type != "student_personal"]
+
+
 async def retrieve_chunks(
     query: str,
     course_id: str,
@@ -64,6 +77,7 @@ async def retrieve_chunks(
     topic_tag: Optional[str] = None,
     top_k: Optional[int] = None,
     threshold: Optional[float] = None,
+    uploaded_by: Optional[str] = None,
 ) -> list[SourceChunk]:
     """
     Fetch the chunks most relevant to `query` within one course.
@@ -96,13 +110,18 @@ async def retrieve_chunks(
     query = (query or "").strip()
     if not query or use_full_corpus:
         sample_limit = max(top_k, corpus_size or top_k)
-        return await sample_course_chunks(course_id, source_type, sample_limit)
+        course_sample = _course_only(await sample_course_chunks(course_id, source_type, sample_limit))
+        # Merge student-personal chunks when requested
+        if uploaded_by:
+            personal = await _student_personal_chunks(query, course_id, uploaded_by, top_k)
+            return _merge_chunks(course_sample, personal, limit=max(top_k, 12))
+        return course_sample
 
     try:
         query_embedding = generate_query_embedding(query)
     except Exception as exc:
         logger.error("Could not embed retrieval query: %s", exc)
-        return await sample_course_chunks(course_id, source_type, top_k)
+        return _course_only(await sample_course_chunks(course_id, source_type, top_k))
 
     # Hash embeddings are lexical-only; drop the similarity floor so keyword
     # overlap still surfaces the uploaded notes.
@@ -131,21 +150,28 @@ async def retrieve_chunks(
             f"Underlying error: {exc}"
         ) from exc
 
-    ranked = _to_source_chunks(result.data or [])
+    ranked = _course_only(_to_source_chunks(result.data or []))
     if not ranked and not degraded:
         logger.info(
             "No chunks above threshold %.2f for course %s; retrying unfiltered",
             threshold,
             course_id,
         )
-        ranked = await _retry_without_threshold(
+        ranked = _course_only(await _retry_without_threshold(
             query_embedding, query, course_id, source_type, topic_tag, top_k
-        )
+        ))
 
     # Always backfill with a corpus sample so generation never runs on an
     # empty / near-empty context when material exists.
-    sample = await sample_course_chunks(course_id, source_type, top_k)
-    return _merge_chunks(ranked, sample, limit=max(top_k, 12))
+    sample = _course_only(await sample_course_chunks(course_id, source_type, top_k))
+    groups = [ranked, sample]
+
+    # Merge student-personal chunks when requested
+    if uploaded_by:
+        personal = await _student_personal_chunks(query, course_id, uploaded_by, top_k)
+        groups.append(personal)
+
+    return _merge_chunks(*groups, limit=max(top_k, 12))
 
 
 async def _retry_without_threshold(
@@ -204,6 +230,71 @@ async def sample_course_chunks(
         return []
 
     return _to_source_chunks(result.data or [])
+
+
+async def _student_personal_chunks(
+    query: str,
+    course_id: str,
+    uploaded_by: str,
+    top_k: int,
+) -> list[SourceChunk]:
+    """
+    Retrieve a student's private (student_personal) chunks for this course.
+
+    Uses the same match_chunks RPC with `p_uploaded_by` set so only chunks
+    owned by this student are returned.  Falls back to a plain table scan
+    when there is no query to rank against.
+    """
+    settings = get_settings()
+    supabase = get_supabase_admin()
+
+    query = (query or "").strip()
+    if not query:
+        # No query — just grab latest personal chunks
+        try:
+            result = (
+                supabase.table("content_chunks")
+                .select("id, document_id, text, topic_tag, page_ref, source_type, exam_type, chunk_index")
+                .eq("course_id", course_id)
+                .eq("source_type", "student_personal")
+                .eq("uploaded_by", uploaded_by)
+                .order("chunk_index")
+                .limit(top_k)
+                .execute()
+            )
+        except Exception as exc:
+            logger.error("Student personal chunk sample failed: %s", exc)
+            return []
+        return _to_source_chunks(result.data or [])
+
+    try:
+        query_embedding = generate_query_embedding(query)
+    except Exception as exc:
+        logger.error("Could not embed query for student chunks: %s", exc)
+        return []
+
+    try:
+        result = supabase.rpc(
+            "match_chunks",
+            {
+                "query_embedding": query_embedding,
+                "p_course_id": course_id,
+                "p_source_type": "student_personal",
+                "p_exam_type": None,
+                "p_topic_tag": None,
+                "p_query_text": query,
+                "match_threshold": -1.0,  # accept any personal chunk
+                "match_count": top_k,
+                "keyword_weight": settings.RETRIEVAL_KEYWORD_WEIGHT,
+                "p_uploaded_by": uploaded_by,
+            },
+        ).execute()
+    except Exception as exc:
+        logger.error("Student personal match_chunks failed: %s", exc)
+        return []
+
+    return _to_source_chunks(result.data or [])
+
 
 
 def _to_source_chunks(rows: list[dict]) -> list[SourceChunk]:
@@ -299,3 +390,28 @@ async def retrieve_pyq_exemplars(
             break
 
     return exemplars
+
+
+async def retrieve_document_chunks(
+    document_id: str,
+    limit: int = 100,
+) -> list[SourceChunk]:
+    """
+    Retrieve all chunks for a specific document, ordered sequentially.
+    Used for full-document tasks like Mind Map generation.
+    """
+    supabase = get_supabase_admin()
+    try:
+        result = (
+            supabase.table("content_chunks")
+            .select("id, document_id, text, topic_tag, page_ref, source_type, exam_type, chunk_index")
+            .eq("document_id", document_id)
+            .order("chunk_index")
+            .limit(limit)
+            .execute()
+        )
+    except Exception as exc:
+        logger.error("Document chunk retrieval failed for document %s: %s", document_id, exc)
+        return []
+
+    return _to_source_chunks(result.data or [])

@@ -9,7 +9,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.database import get_supabase_admin
-from app.dependencies import CurrentUser, get_current_user, require_role
+from app.dependencies import CurrentUser, get_current_user, invalidate_user_cache, require_role
+from app.utils.concurrency import ThreadedRoute
 from app.models.user import (
     PasswordResetRequest,
     UserResponse,
@@ -18,7 +19,8 @@ from app.models.user import (
 )
 from app.services import auth_service
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
 
 
 @router.get("/staff", response_model=list[UserResponse])
@@ -44,10 +46,11 @@ async def list_staff(_: CurrentUser = Depends(get_current_user)):
 async def list_users(
     role: Optional[str] = Query(None, description="admin | teacher | student"),
     search: Optional[str] = Query(None, description="Match on name or email"),
-    limit: int = Query(200, ge=1, le=500),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     _: CurrentUser = Depends(require_role("admin")),
 ):
-    """List accounts (admin only)."""
+    """List accounts (admin only). Paginate with `offset`."""
     query = get_supabase_admin().table("profiles").select("*").order("full_name")
 
     if role:
@@ -62,21 +65,27 @@ async def list_users(
         if needle:
             query = query.or_(f"full_name.ilike.%{needle}%,email.ilike.%{needle}%")
 
-    return query.limit(limit).execute().data or []
+    return query.range(offset, offset + limit - 1).execute().data or []
 
 
 @router.get("/stats/summary", response_model=UserStats)
 async def get_user_stats(_: CurrentUser = Depends(require_role("admin"))):
     """Account counts by role, for the admin dashboard."""
-    result = (
-        get_supabase_admin().table("profiles").select("role").limit(5000).execute()
-    )
-    roles = [row["role"] for row in (result.data or [])]
+    # Exact counts from the database: fetching rows was silently capped at
+    # PostgREST's 1000-row limit.
+    def count(role: str) -> int:
+        result = (
+            get_supabase_admin().table("profiles").select("id", count="exact")
+            .eq("role", role).limit(1).execute()
+        )
+        return result.count or 0
+
+    admins, teachers, students = count("admin"), count("teacher"), count("student")
     return UserStats(
-        total=len(roles),
-        admins=roles.count("admin"),
-        teachers=roles.count("teacher"),
-        students=roles.count("student"),
+        total=admins + teachers + students,
+        admins=admins,
+        teachers=teachers,
+        students=students,
     )
 
 
@@ -108,7 +117,9 @@ async def update_user_role(
             status.HTTP_400_BAD_REQUEST,
             "You cannot change your own role. Ask another admin to do it.",
         )
-    return await auth_service.set_user_role(user_id, data.role)
+    updated = await auth_service.set_user_role(user_id, data.role)
+    invalidate_user_cache(user_id)
+    return updated
 
 
 @router.post("/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT)
@@ -156,6 +167,7 @@ async def delete_user(
             )
 
     await auth_service.delete_user(user_id)
+    invalidate_user_cache(user_id)
 
 
 @router.get("/{user_id}/courses")

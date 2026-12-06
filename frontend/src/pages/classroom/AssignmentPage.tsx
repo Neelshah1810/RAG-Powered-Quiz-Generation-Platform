@@ -1,14 +1,16 @@
 // ============================================================
 // Academix AI — Assignment detail (submit / grade)
 // ============================================================
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import { useAuth } from '@/contexts/useAuth'
+import api, { toastApiError } from '@/lib/api'
 import type { Assignment, Submission } from '@/lib/types'
-import { ArrowLeft, ClipboardList, Download, Upload } from 'lucide-react'
+import { ArrowLeft, ClipboardList, Download, Upload, Eye, FileText } from 'lucide-react'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
+import FilePreviewModal from '@/components/common/FilePreviewModal'
+import { displayFileName } from '@/lib/files'
 
 type AssignmentDetail = Assignment & {
   my_status?: string
@@ -30,23 +32,38 @@ export default function AssignmentPage() {
   const [textResponse, setTextResponse] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [previewFileName, setPreviewFileName] = useState('')
   const [gradeDrafts, setGradeDrafts] = useState<Record<string, { points: string; feedback: string }>>({})
 
   const isStaff = user?.role === 'teacher' || user?.role === 'admin'
   const isStudent = user?.role === 'student'
 
-  const load = async () => {
-    if (!courseId || !assignmentId) return
-    setLoading(true)
+  // Fetch everything the page needs; state is applied separately so the
+  // mount effect can drop a stale response (switching assignments quickly).
+  const fetchAssignment = useCallback(async () => {
+    if (!courseId || !assignmentId) return null
     try {
       const { data } = await api.get(`/classroom/${courseId}/assignments/${assignmentId}`)
-      setAssignment(data)
-
       if (isStaff) {
         const subs = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/submissions`)
-        setSubmissions(subs.data || [])
+        return { assignment: data, submissions: Array.isArray(subs.data) ? subs.data : [], mine: null }
+      }
+      const mine = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/my-submission`)
+      return { assignment: data, submissions: null, mine: mine.data || null }
+    } catch {
+      toast.error('Could not load assignment')
+      return null
+    }
+  }, [courseId, assignmentId, isStaff])
+
+  const applyAssignment = useCallback((result: Awaited<ReturnType<typeof fetchAssignment>>) => {
+    if (result) {
+      setAssignment(result.assignment)
+      if (result.submissions) {
+        setSubmissions(result.submissions)
         const drafts: Record<string, { points: string; feedback: string }> = {}
-        for (const s of subs.data || []) {
+        for (const s of result.submissions) {
           drafts[s.id] = {
             points: s.grade?.points_awarded?.toString() ?? '',
             feedback: s.grade?.feedback_text ?? '',
@@ -54,17 +71,21 @@ export default function AssignmentPage() {
         }
         setGradeDrafts(drafts)
       } else {
-        const mine = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/my-submission`)
-        setMySubmission(mine.data || null)
-        if (mine.data?.text_response) setTextResponse(mine.data.text_response)
+        setMySubmission(result.mine)
+        if (result.mine?.text_response) setTextResponse(result.mine.text_response)
       }
-    } catch {
-      toast.error('Could not load assignment')
     }
     setLoading(false)
-  }
+  }, [])
 
-  useEffect(() => { load() }, [courseId, assignmentId, user?.role])
+  useEffect(() => {
+    let cancelled = false
+    fetchAssignment().then(r => { if (!cancelled) applyAssignment(r) })
+    return () => { cancelled = true }
+  }, [fetchAssignment, applyAssignment])
+
+  // Reload after an action: show the spinner again.
+  const load = async () => { setLoading(true); applyAssignment(await fetchAssignment()) }
 
   const submitWork = async () => {
     if (!courseId || !assignmentId) return
@@ -84,7 +105,7 @@ export default function AssignmentPage() {
       setFile(null)
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Submission failed')
+      toastApiError(err, 'Submission failed')
     }
     setSubmitting(false)
   }
@@ -98,16 +119,19 @@ export default function AssignmentPage() {
       setFile(null)
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Could not unsubmit')
+      toastApiError(err, 'Could not unsubmit')
     }
   }
 
   const gradeOne = async (submissionId: string) => {
     if (!courseId) return
     const draft = gradeDrafts[submissionId]
-    const points = Number(draft?.points)
-    if (Number.isNaN(points) || points < 0) {
-      toast.error('Enter a valid score')
+    const raw = (draft?.points ?? '').trim()
+    // Number('') is 0 — an empty box must not silently record a zero grade.
+    const points = Number(raw)
+    const max = assignment?.max_points ?? Infinity
+    if (raw === '' || Number.isNaN(points) || points < 0 || points > max) {
+      toast.error(`Enter a score between 0 and ${max}`)
       return
     }
     try {
@@ -119,7 +143,7 @@ export default function AssignmentPage() {
       toast.success('Grade saved')
       await load()
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Grading failed')
+      toastApiError(err, 'Grading failed')
     }
   }
 
@@ -130,6 +154,21 @@ export default function AssignmentPage() {
       else toast.error('No file attached')
     } catch {
       toast.error('Download failed')
+    }
+  }
+
+  const previewSubmission = async (submissionId: string, fileName: string) => {
+    try {
+      const { data } = await api.get(`/classroom/submissions/${submissionId}/download`)
+      const url = data.preview_url || data.download_url
+      if (url) {
+        setPreviewUrl(url)
+        setPreviewFileName(fileName || 'Document')
+      } else {
+        toast.error('Preview not available')
+      }
+    } catch {
+      toast.error('Failed to load preview')
     }
   }
 
@@ -169,6 +208,39 @@ export default function AssignmentPage() {
                 {assignment.instructions}
               </p>
             )}
+            {/* Attachments */}
+            {assignment.attachment_urls && assignment.attachment_urls.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <p className="text-muted text-small" style={{ marginBottom: 6, fontWeight: 600 }}>Attachments</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {assignment.attachment_urls.map((url, idx) => {
+                    const name = displayFileName(url, `Attachment ${idx + 1}`)
+                    return (
+                      <div key={idx} style={{
+                        display: 'flex', alignItems: 'center', gap: 8,
+                        background: 'var(--color-surface-2)', borderRadius: 6, padding: '6px 12px',
+                      }}>
+                        <FileText size={16} color="var(--color-primary)" />
+                        <span style={{ flex: 1, fontSize: 13 }}>{name}</span>
+                        <button className="btn btn-ghost btn-icon" title="Preview" onClick={async () => {
+                          try {
+                            const { data } = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/attachments/${idx}/download`)
+                            setPreviewUrl(data.preview_url || data.download_url)
+                            setPreviewFileName(data.file_name || name)
+                          } catch { toast.error('Preview failed') }
+                        }}><Eye size={16} /></button>
+                        <button className="btn btn-ghost btn-icon" title="Download" onClick={async () => {
+                          try {
+                            const { data } = await api.get(`/classroom/${courseId}/assignments/${assignmentId}/attachments/${idx}/download`)
+                            window.open(data.download_url, '_blank')
+                          } catch { toast.error('Download failed') }
+                        }}><Download size={16} /></button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -196,8 +268,8 @@ export default function AssignmentPage() {
 
           {submitted && !graded && (
             <div style={{ marginBottom: 16 }}>
-              <span className="badge badge-blue" style={{ textTransform: 'capitalize' }}>
-                {mySubmission?.status || assignment.my_status}
+              <span className={`badge ${mySubmission?.is_late ? 'badge-yellow' : 'badge-blue'}`} style={{ textTransform: 'capitalize' }}>
+                {mySubmission?.is_late ? 'Turned in late' : 'Turned in'}
               </span>
               {mySubmission?.submitted_at && (
                 <span className="text-muted text-small" style={{ marginLeft: 8 }}>
@@ -207,7 +279,10 @@ export default function AssignmentPage() {
               {mySubmission?.file_name && (
                 <p style={{ marginTop: 8 }}>
                   File: <strong>{mySubmission.file_name}</strong>{' '}
-                  <button className="btn btn-ghost btn-icon" onClick={() => downloadSubmission(mySubmission.id)}>
+                  <button className="btn btn-ghost btn-icon" onClick={() => previewSubmission(mySubmission.id, mySubmission.file_name || '')} title="Preview">
+                    <Eye size={16} />
+                  </button>
+                  <button className="btn btn-ghost btn-icon" onClick={() => downloadSubmission(mySubmission.id)} title="Download">
                     <Download size={16} />
                   </button>
                 </p>
@@ -221,23 +296,25 @@ export default function AssignmentPage() {
             </div>
           )}
 
-          {!graded && (
+          {/* Turned-in work is shown above with Unsubmit (Google Classroom
+              behaviour); the form only appears when there is nothing turned in. */}
+          {!graded && !submitted && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="input-group">
                 <label className="input-label">Written response</label>
                 <textarea className="input" rows={4} value={textResponse}
                   onChange={e => setTextResponse(e.target.value)}
-                  placeholder="Type your answer..."
-                  disabled={submitted && !graded} />
+                  placeholder="Type your answer..." />
               </div>
-              <div className="input-group">
-                <label className="input-label">Attach file (optional)</label>
-                <input type="file" className="input" onChange={e => setFile(e.target.files?.[0] || null)}
-                  disabled={submitted && !graded} />
-              </div>
+              {assignment.allow_hand_in !== false && (
+                <div className="input-group">
+                  <label className="input-label">Attach file (optional)</label>
+                  <input type="file" className="input" onChange={e => setFile(e.target.files?.[0] || null)} />
+                </div>
+              )}
               <button className="btn btn-primary" onClick={submitWork}
-                disabled={submitting || (submitted && !graded && !file && !textResponse.trim())}>
-                <Upload size={16} /> {submitted ? 'Resubmit' : 'Turn in'}
+                disabled={submitting || (!file && !textResponse.trim())}>
+                <Upload size={16} /> {submitting ? 'Turning in…' : 'Turn in'}
               </button>
             </div>
           )}
@@ -264,9 +341,12 @@ export default function AssignmentPage() {
                       <div className="font-medium">{s.student_name || 'Student'}</div>
                       <div className="text-muted text-small">{s.student_email}</div>
                     </div>
-                    <span className={`badge ${s.status === 'graded' ? 'badge-green' : s.status === 'not_submitted' ? 'badge-gray' : 'badge-blue'}`}>
-                      {s.status.replace('_', ' ')}
-                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {s.is_late && <span className="badge badge-yellow">Late</span>}
+                      <span className={`badge ${s.status === 'graded' ? 'badge-green' : s.status === 'not_submitted' ? 'badge-gray' : 'badge-blue'}`} style={{ textTransform: 'capitalize' }}>
+                        {s.status === 'late' ? 'submitted' : s.status.replace('_', ' ')}
+                      </span>
+                    </div>
                   </div>
 
                   {s.status === 'not_submitted' ? (
@@ -277,10 +357,14 @@ export default function AssignmentPage() {
                         <p style={{ marginBottom: 8, whiteSpace: 'pre-wrap' }}>{s.text_response}</p>
                       )}
                       {s.file_url && (
-                        <button className="btn btn-ghost" onClick={() => downloadSubmission(s.id)}
-                          style={{ marginBottom: 10 }}>
-                          <Download size={14} /> {s.file_name || 'Download file'}
-                        </button>
+                        <div style={{ marginBottom: 10 }}>
+                          <button className="btn btn-ghost" onClick={() => previewSubmission(s.id!, s.file_name || '')} title="Preview">
+                            <Eye size={14} /> Preview file
+                          </button>
+                          <button className="btn btn-ghost" onClick={() => downloadSubmission(s.id!)} title="Download">
+                            <Download size={14} /> {s.file_name || 'Download file'}
+                          </button>
+                        </div>
                       )}
                       <div className="grid-2" style={{ gap: 10 }}>
                         <div className="input-group">
@@ -313,6 +397,15 @@ export default function AssignmentPage() {
             </div>
           )}
         </div>
+      )}
+
+      {/* File Preview Modal */}
+      {previewUrl && (
+        <FilePreviewModal 
+          url={previewUrl} 
+          fileName={previewFileName} 
+          onClose={() => setPreviewUrl(null)} 
+        />
       )}
     </div>
   )

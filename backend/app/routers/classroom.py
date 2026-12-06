@@ -29,6 +29,7 @@ from fastapi import (
 from app.config import get_settings
 from app.database import get_supabase_admin
 from app.dependencies import CurrentUser, get_current_user, require_role
+from app.utils.concurrency import ThreadedRoute, run_async_in_thread
 from app.models.classroom import (
     AnnouncementCreate,
     AnnouncementResponse,
@@ -51,9 +52,24 @@ from app.services import (
     storage_service,
 )
 from app.services.rag.ingestion import ingest_document
+from app.utils.helpers import format_local_datetime
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
+
+
+def _assert_course_attachments(course_id: str, urls: Optional[list[str]]) -> None:
+    """
+    Attachment references must be files uploaded to THIS course's folder.
+    The download endpoints sign whatever is stored, so an arbitrary path
+    (e.g. "submissions/..." or another course's "pyq-papers/...") would hand
+    every course member a link to someone else's file.
+    """
+    prefix = f"{get_settings().BUCKET_MATERIALS}/{course_id}/"
+    for url in urls or []:
+        if not isinstance(url, str) or not url.startswith(prefix) or ".." in url:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid attachment reference.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -69,7 +85,9 @@ async def get_stream(
 ):
     """The course home feed."""
     authz.assert_course_member(course_id, current_user)
-    return await classroom_service.get_course_stream(course_id, limit)
+    return await classroom_service.get_course_stream(
+        course_id, limit, hide_pyq=current_user.role == "student"
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -97,6 +115,7 @@ async def create_announcement(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     course = authz.assert_course_staff(course_id, current_user)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     announcement = await classroom_service.create_announcement(
         course_id, current_user.id, data.text, data.attachment_urls
@@ -125,7 +144,10 @@ async def delete_announcement(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     authz.assert_course_staff(course_id, current_user)
-    await classroom_service.delete_announcement(announcement_id)
+    # Scoped to the URL's course: a teacher of course A must not be able to
+    # delete course B's announcement by id.
+    if not await classroom_service.delete_announcement(course_id, announcement_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Announcement not found")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -161,7 +183,7 @@ async def list_topics(
 ):
     """Topic tags in use on this course, for filters and generation presets."""
     authz.assert_course_member(course_id, current_user)
-    return await classroom_service.list_topics(course_id)
+    return await classroom_service.list_topics(course_id, hide_pyq=current_user.role == "student")
 
 
 @router.post(
@@ -278,6 +300,7 @@ async def upload_material(
         ).execute()
 
         background_tasks.add_task(
+            run_async_in_thread,
             ingest_document,
             document_id=document_id,
             course_id=course_id,
@@ -353,6 +376,10 @@ async def download_material(
             settings.BUCKET_MATERIALS,
             download_name=material.get("file_name"),
         )
+        preview_url = storage_service.create_signed_url(
+            material["file_url"],
+            settings.BUCKET_MATERIALS,
+        )
     except storage_service.StorageError as exc:
         logger.error("Could not sign material %s: %s", material_id, exc)
         raise HTTPException(
@@ -363,6 +390,7 @@ async def download_material(
 
     return DownloadResponse(
         download_url=url,
+        preview_url=preview_url,
         file_name=material.get("file_name") or "download",
         expires_in_seconds=settings.SIGNED_URL_TTL_SECONDS,
     )
@@ -389,8 +417,266 @@ async def delete_material(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Student Personal Materials
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.get("/{course_id}/student-materials")
+async def list_student_materials(
+    course_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    List the current student's own personal study materials for a course.
+
+    These are private — only the uploading student can see them.
+    """
+    authz.assert_course_member(course_id, current_user)
+
+    supabase = get_supabase_admin()
+    result = (
+        supabase.table("content_documents")
+        .select("id, course_id, file_url, file_name, file_size, source_type, status, error_message, chunk_count, page_count, created_at")
+        .eq("course_id", course_id)
+        .eq("uploaded_by", current_user.id)
+        .eq("source_type", "student_personal")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return result.data or []
+
+
+@router.post(
+    "/{course_id}/student-materials",
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_student_material(
+    course_id: str,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Upload a personal study material (student-only).
+
+    The file is private to the uploading student and indexed into the RAG
+    pipeline so it can be used in their chat context — but never in quiz
+    generation or other students' views.
+    """
+    settings = get_settings()
+    authz.assert_course_member(course_id, current_user)
+
+    file_name = file.filename or "upload"
+    file_bytes = await file.read()
+    storage_service.assert_upload_allowed(file_name, len(file_bytes))
+
+    bucket = settings.BUCKET_STUDENT_MATERIALS
+    key = storage_service.build_object_key(
+        course_id, current_user.id, file_name=file_name
+    )
+
+    try:
+        file_url = storage_service.upload_bytes(
+            bucket, key, file_bytes, file.content_type
+        )
+    except storage_service.StorageError as exc:
+        logger.error(
+            "Student material upload failed for user %s course %s: %s",
+            current_user.id, course_id, exc,
+        )
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"The file could not be saved to storage. {exc}",
+        ) from exc
+
+    supabase = get_supabase_admin()
+    document = (
+        supabase.table("content_documents")
+        .insert(
+            {
+                "course_id": course_id,
+                "uploaded_by": current_user.id,
+                "file_url": file_url,
+                "file_name": file_name,
+                "file_size": len(file_bytes),
+                "source_type": "student_personal",
+                "status": "pending",
+            }
+        )
+        .execute()
+    )
+    doc_row = (document.data or [{}])[0]
+    document_id = doc_row.get("id")
+
+    if document_id:
+        background_tasks.add_task(
+            run_async_in_thread,
+            ingest_document,
+            document_id=document_id,
+            course_id=course_id,
+            file_url=file_url,
+            file_name=file_name,
+            source_type="student_personal",
+            uploaded_by=current_user.id,
+        )
+
+    return {
+        **doc_row,
+        "title": title or file_name,
+        "ingestion_status": "pending",
+    }
+
+
+@router.get("/{course_id}/student-materials/{document_id}/download")
+async def download_student_material(
+    course_id: str,
+    document_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Download a student's own personal material."""
+    settings = get_settings()
+    authz.assert_course_member(course_id, current_user)
+
+    supabase = get_supabase_admin()
+    result = (
+        supabase.table("content_documents")
+        .select("id, file_url, file_name, uploaded_by")
+        .eq("id", document_id)
+        .eq("course_id", course_id)
+        .eq("source_type", "student_personal")
+        .limit(1)
+        .execute()
+    )
+    docs = result.data or []
+    if not docs:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
+
+    doc = docs[0]
+    if doc["uploaded_by"] != current_user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not your document")
+
+    try:
+        url = storage_service.create_signed_url(
+            doc["file_url"],
+            settings.BUCKET_STUDENT_MATERIALS,
+            download_name=doc.get("file_name"),
+        )
+        preview_url = storage_service.create_signed_url(
+            doc["file_url"],
+            settings.BUCKET_STUDENT_MATERIALS,
+        )
+    except storage_service.StorageError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "File not available for download.",
+        ) from exc
+
+    return {
+        "download_url": url,
+        "preview_url": preview_url,
+        "file_name": doc.get("file_name") or "download",
+        "expires_in_seconds": settings.SIGNED_URL_TTL_SECONDS,
+    }
+
+
+@router.delete(
+    "/{course_id}/student-materials/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_student_material(
+    course_id: str,
+    document_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Remove a student's own personal material plus its RAG chunks.
+
+    Only the owning student can delete their material.
+    """
+    settings = get_settings()
+    authz.assert_course_member(course_id, current_user)
+
+    supabase = get_supabase_admin()
+    result = (
+        supabase.table("content_documents")
+        .select("id, file_url, uploaded_by")
+        .eq("id", document_id)
+        .eq("course_id", course_id)
+        .eq("source_type", "student_personal")
+        .limit(1)
+        .execute()
+    )
+    docs = result.data or []
+    if not docs:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
+
+    doc = docs[0]
+    if doc["uploaded_by"] != current_user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not your document")
+
+    # Delete chunks → document → storage (cascading FKs handle chunks via doc)
+    supabase.table("content_documents").delete().eq("id", document_id).execute()
+    storage_service.delete_object(doc["file_url"], settings.BUCKET_STUDENT_MATERIALS)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Assignments
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/{course_id}/assignments/upload-attachment",
+    status_code=status.HTTP_200_OK,
+)
+async def upload_assignment_attachment(
+    course_id: str,
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_role("admin", "teacher")),
+):
+    """
+    Upload a file attachment for an assignment.
+    Returns preview_url and download_url (signed) along with the raw file_url
+    to store in assignment.attachment_urls.
+    """
+    settings = get_settings()
+    authz.assert_course_staff(course_id, current_user)
+
+    file_name = file.filename or "attachment"
+    file_bytes = await file.read()
+    storage_service.assert_upload_allowed(file_name, len(file_bytes))
+
+    key = storage_service.build_object_key(course_id, current_user.id, file_name=file_name)
+
+    try:
+        file_url = storage_service.upload_bytes(
+            settings.BUCKET_MATERIALS, key, file_bytes, file.content_type
+        )
+    except storage_service.StorageError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"Could not upload attachment: {exc}",
+        ) from exc
+
+    try:
+        download_url = storage_service.create_signed_url(
+            file_url, settings.BUCKET_MATERIALS, download_name=file_name
+        )
+        preview_url = storage_service.create_signed_url(
+            file_url, settings.BUCKET_MATERIALS
+        )
+    except storage_service.StorageError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"Could not sign attachment URL: {exc}",
+        ) from exc
+
+    return {
+        "file_url": file_url,
+        "file_name": file_name,
+        "download_url": download_url,
+        "preview_url": preview_url,
+    }
 
 
 @router.get("/{course_id}/assignments", response_model=list[AssignmentResponse])
@@ -428,6 +714,7 @@ async def create_assignment(
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
     course = authz.assert_course_staff(course_id, current_user)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     assignment = await classroom_service.create_assignment(
         course_id=course_id,
@@ -438,14 +725,13 @@ async def create_assignment(
         due_at=data.due_at.isoformat() if data.due_at else None,
         max_points=data.max_points,
         topic_tag=data.topic_tag,
+        allow_hand_in=data.allow_hand_in,
     )
 
     # PRD §10: assignment due dates auto-populate the Scheduler.
     await scheduler_service.sync_assignment_due_event(assignment, current_user.id)
 
-    due_note = (
-        f" Due {data.due_at.strftime('%d %b %Y, %H:%M')}." if data.due_at else ""
-    )
+    due_note = f" Due {format_local_datetime(data.due_at)}." if data.due_at else ""
     await notice_service.create_system_notice(
         title=f"New assignment in {course['name']}: {data.title}",
         body=f"Worth {data.max_points} points.{due_note}",
@@ -459,6 +745,50 @@ async def create_assignment(
     assignment["submission_count"] = 0
     assignment["graded_count"] = 0
     return assignment
+
+
+@router.get(
+    "/{course_id}/assignments/{assignment_id}/attachments/{attachment_index}/download",
+)
+async def download_assignment_attachment(
+    course_id: str,
+    assignment_id: str,
+    attachment_index: int,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Get signed preview + download URLs for an assignment attachment."""
+    settings = get_settings()
+    authz.assert_course_member(course_id, current_user)
+    authz.assert_assignment_in_course(assignment_id, course_id)
+
+    assignment = await classroom_service.get_assignment(assignment_id)
+    if not assignment:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Assignment not found")
+
+    attachment_urls = assignment.get("attachment_urls") or []
+    if attachment_index < 0 or attachment_index >= len(attachment_urls):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Attachment not found")
+
+    file_url = attachment_urls[attachment_index]
+    file_name = file_url.split("/")[-1] if "/" in file_url else "attachment"
+
+    try:
+        download_url = storage_service.create_signed_url(
+            file_url, settings.BUCKET_MATERIALS, download_name=file_name
+        )
+        preview_url = storage_service.create_signed_url(
+            file_url, settings.BUCKET_MATERIALS
+        )
+    except storage_service.StorageError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, f"Could not retrieve attachment: {exc}"
+        ) from exc
+
+    return {
+        "download_url": download_url,
+        "preview_url": preview_url,
+        "file_name": file_name,
+    }
 
 
 @router.get(
@@ -504,6 +834,7 @@ async def update_assignment(
 ):
     authz.assert_course_staff(course_id, current_user)
     authz.assert_assignment_in_course(assignment_id, course_id)
+    _assert_course_attachments(course_id, data.attachment_urls)
 
     updates = data.model_dump(exclude_none=True, exclude={"clear_due_date"})
 
@@ -565,9 +896,14 @@ async def submit_assignment(
     """
     settings = get_settings()
     authz.assert_course_member(course_id, current_user)
-    authz.assert_assignment_in_course(assignment_id, course_id)
+    assignment_row = authz.assert_assignment_in_course(assignment_id, course_id)
 
     has_text = bool((text_response or "").strip())
+    if file is not None and file.filename and not assignment_row.get("allow_hand_in", True):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This assignment takes a typed response only; file hand-in is turned off.",
+        )
     if file is None and not has_text:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -587,7 +923,10 @@ async def submit_assignment(
     file_url = None
     file_name = None
     if file is not None and file.filename:
-        file_bytes = await file.read()
+        # Reject oversized files before buffering them into memory.
+        if file.size is not None:
+            storage_service.assert_submission_upload_allowed(file.filename, file.size)
+        file_bytes = await file.read(settings.max_upload_bytes + 1)
         storage_service.assert_submission_upload_allowed(file.filename, len(file_bytes))
         key = storage_service.build_object_key(
             assignment_id, current_user.id, file_name=file.filename
@@ -615,6 +954,7 @@ async def submit_assignment(
         file_name=file_name,
         text_response=(text_response or "").strip() or None,
     )
+    submission["is_late"] = submission.get("status") == "late"
     submission["student_name"] = current_user.full_name
     submission["student_email"] = current_user.email
     submission["grade"] = None
@@ -706,6 +1046,10 @@ async def download_submission(
             settings.BUCKET_SUBMISSIONS,
             download_name=submission.get("file_name"),
         )
+        preview_url = storage_service.create_signed_url(
+            submission["file_url"],
+            settings.BUCKET_SUBMISSIONS,
+        )
     except storage_service.StorageError as exc:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, f"The file could not be retrieved. {exc}"
@@ -713,6 +1057,7 @@ async def download_submission(
 
     return DownloadResponse(
         download_url=url,
+        preview_url=preview_url,
         file_name=submission.get("file_name") or "submission",
         expires_in_seconds=settings.SIGNED_URL_TTL_SECONDS,
     )

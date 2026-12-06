@@ -14,7 +14,10 @@ signing keys, where the shared HS256 secret no longer verifies anything.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
+import time
 from typing import Optional
 
 from fastapi import Depends, HTTPException, status
@@ -60,6 +63,32 @@ def _unauthorised(detail: str) -> HTTPException:
     )
 
 
+# ── Short-lived caches ───────────────────────────────────────────────────────
+# Every API request needs the caller's profile. Looking it up in Postgres each
+# time added a network round-trip to *every* request; a page that fires six
+# requests paid it six times. Profiles change rarely, and the endpoints that
+# change them call `invalidate_user_cache`, so a short TTL is safe.
+_PROFILE_TTL_SECONDS = 30.0
+_profile_cache: dict[str, tuple[float, "CurrentUser"]] = {}
+# Tokens verified through the remote fallback (asymmetric signing keys), so a
+# token is checked with Supabase once rather than on every request.
+_remote_token_cache: dict[str, tuple[float, str]] = {}
+_cache_lock = threading.Lock()
+
+
+def invalidate_user_cache(user_id: Optional[str] = None) -> None:
+    """Drop a cached profile (or all of them) after a role/profile change."""
+    with _cache_lock:
+        if user_id is None:
+            _profile_cache.clear()
+        else:
+            _profile_cache.pop(user_id, None)
+
+
+def _token_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _user_id_from_token(token: str) -> str:
     """Verify the access token and return its subject (the auth user id)."""
     settings = get_settings()
@@ -81,24 +110,51 @@ def _user_id_from_token(token: str) -> str:
     except JWTError as local_error:
         # Either the token is bad, or this project signs with an asymmetric key
         # and the HS256 secret cannot verify it. Ask Supabase to arbitrate.
+        key = _token_key(token)
+        now = time.time()
+        with _cache_lock:
+            cached = _remote_token_cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
         try:
             response = get_supabase_admin().auth.get_user(token)
         except Exception:
             raise _unauthorised(f"Invalid or expired access token: {local_error}") from local_error
 
         if response and response.user:
+            try:
+                exp = float(jwt.get_unverified_claims(token).get("exp") or 0)
+            except Exception:
+                exp = 0.0
+            # Remember it until the token expires (at most 5 minutes, so a
+            # revoked session stops working soon after).
+            with _cache_lock:
+                if len(_remote_token_cache) > 5000:
+                    _remote_token_cache.clear()
+                _remote_token_cache[key] = (min(exp, now + 300), str(response.user.id))
             return str(response.user.id)
         raise _unauthorised(f"Invalid or expired access token: {local_error}") from local_error
 
 
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> CurrentUser:
-    """Resolve the caller from the Authorization header."""
+    """
+    Resolve the caller from the Authorization header.
+
+    A plain `def` on purpose: FastAPI runs sync dependencies in the thread
+    pool, so the (cached) profile lookup never blocks the event loop.
+    """
     if credentials is None or not credentials.credentials:
         raise _unauthorised("Missing bearer token")
 
     user_id = _user_id_from_token(credentials.credentials)
+
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _profile_cache.get(user_id)
+    if cached and cached[0] > now:
+        return cached[1]
 
     try:
         result = (
@@ -133,13 +189,18 @@ async def get_current_user(
             f"Account has an unrecognised role: {profile.get('role')!r}",
         )
 
-    return CurrentUser(
+    user = CurrentUser(
         id=profile["id"],
         email=profile["email"],
         role=profile["role"],
         full_name=profile.get("full_name"),
         department=profile.get("department"),
     )
+    with _cache_lock:
+        if len(_profile_cache) > 10000:
+            _profile_cache.clear()
+        _profile_cache[user_id] = (now + _PROFILE_TTL_SECONDS, user)
+    return user
 
 
 def require_role(*allowed_roles: str):
@@ -158,7 +219,7 @@ def require_role(*allowed_roles: str):
     if unknown:  # a wiring mistake, worth failing at import time
         raise ValueError(f"require_role() got unknown role(s): {sorted(unknown)}")
 
-    async def role_checker(
+    def role_checker(
         current_user: CurrentUser = Depends(get_current_user),
     ) -> CurrentUser:
         if current_user.role not in allowed_roles:

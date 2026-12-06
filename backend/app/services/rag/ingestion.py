@@ -170,7 +170,11 @@ def chunk_text(
 PYQ_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["questions"],
+    # Strict structured output requires EVERY property to be listed here (the
+    # nullable ones included). Omitting total_marks/duration_minutes made Groq
+    # reject the schema, so PYQ extraction never ran and no style profile was
+    # ever learned.
+    "required": ["total_marks", "duration_minutes", "questions"],
     "properties": {
         "total_marks": {
             "type": ["integer", "null"],
@@ -379,6 +383,7 @@ def resolve_storage_location(file_url: str, source_type: str) -> tuple[str, str]
         settings.BUCKET_PYQ,
         settings.BUCKET_SUBMISSIONS,
         settings.BUCKET_AVATARS,
+        settings.BUCKET_STUDENT_MATERIALS,
     }
 
     if "/" in file_url:
@@ -386,7 +391,12 @@ def resolve_storage_location(file_url: str, source_type: str) -> tuple[str, str]
         if head in known:
             return head, tail
 
-    default = settings.BUCKET_PYQ if source_type == "pyq" else settings.BUCKET_MATERIALS
+    if source_type == "student_personal":
+        default = settings.BUCKET_STUDENT_MATERIALS
+    elif source_type == "pyq":
+        default = settings.BUCKET_PYQ
+    else:
+        default = settings.BUCKET_MATERIALS
     return default, file_url.lstrip("/")
 
 
@@ -420,6 +430,7 @@ async def ingest_document(
     source_type: str,
     exam_type: Optional[str] = None,
     year: Optional[int] = None,
+    uploaded_by: Optional[str] = None,
 ) -> None:
     """
     Ingest one uploaded document end to end.
@@ -486,6 +497,12 @@ async def ingest_document(
                 "token_count": chunk["token_count"],
                 "page_ref": chunk["page_ref"],
                 "embedding": embedding,
+                # Student-personal chunks carry the owner's id so retrieval can
+                # scope them to only that student.
+                **(  {"uploaded_by": uploaded_by}
+                     if uploaded_by and source_type == "student_personal"
+                     else {}
+                ),
             }
             for chunk, embedding in zip(chunks, embeddings)
         ]

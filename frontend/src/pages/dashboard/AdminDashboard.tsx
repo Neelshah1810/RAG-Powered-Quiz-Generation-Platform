@@ -4,12 +4,10 @@
 // ============================================================
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import api from '@/lib/api'
+import api, { cachedGet } from '@/lib/api'
 import { Users, GraduationCap, Calendar, Bell, ChevronRight } from 'lucide-react'
 
 export default function AdminDashboard() {
-  const { user } = useAuth()
   const navigate = useNavigate()
   const [stats, setStats] = useState({ total: 0, admins: 0, teachers: 0, students: 0 })
   const [courseCount, setCourseCount] = useState(0)
@@ -20,7 +18,7 @@ export default function AdminDashboard() {
       try {
         const [s, c] = await Promise.all([
           api.get('/users/stats/summary'),
-          api.get('/courses/'),
+          cachedGet('/courses/'),
         ])
         setStats(s.data)
         setCourseCount(c.data?.length || 0)

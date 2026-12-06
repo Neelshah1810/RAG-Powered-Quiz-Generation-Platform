@@ -4,12 +4,15 @@ Academix AI — Scheduler endpoints (PRD §10).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.dependencies import CurrentUser, get_current_user
+from app.utils.concurrency import ThreadedRoute
 from app.models.scheduler import (
+    MAX_EVENT_DURATION,
     ROLE_EVENT_TYPES,
     ConflictCheckRequest,
     ConflictWarning,
@@ -18,8 +21,20 @@ from app.models.scheduler import (
     EventUpdate,
 )
 from app.services import authz, notice_service, scheduler_service
+from app.utils.helpers import format_local_datetime
 
-router = APIRouter()
+# Handlers run in the thread pool so blocking DB calls never stall the event loop.
+router = APIRouter(route_class=ThreadedRoute)
+
+
+def _as_datetime(value) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _local_when(value: datetime) -> str:
+    return format_local_datetime(value)
 
 
 async def _decorate(events: list[dict], user: CurrentUser) -> list[dict]:
@@ -99,7 +114,7 @@ async def create_event(
 
     # A personal event needs no announcement; a shared one does.
     if data.course_id or data.event_type == "holiday":
-        when = data.start_at.strftime("%d %b %Y at %H:%M")
+        when = _local_when(data.start_at)
         await notice_service.create_system_notice(
             title=f"{data.event_type.replace('_', ' ').capitalize()}: {data.title}",
             body=f"Scheduled for {when}."
@@ -111,7 +126,7 @@ async def create_event(
         )
     elif data.invitee_id and data.invitee_id != current_user.id:
         # Someone was invited to a one-to-one meeting — tell just them.
-        when = data.start_at.strftime("%d %b %Y at %H:%M")
+        when = _local_when(data.start_at)
         await notice_service.create_system_notice(
             title=f"Meeting request: {data.title}",
             body=f"{current_user.full_name} scheduled a meeting with you on {when}.",
@@ -180,9 +195,12 @@ async def get_event(
     if not event:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Event not found")
 
-    # A course event is only visible to that course's members.
+    # A course event is only visible to that course's members; a course-less
+    # one to its creator/invitee (or everyone, for a holiday).
     if event.get("course_id"):
         authz.assert_course_member(event["course_id"], current_user)
+    elif not scheduler_service.can_view_event(event, current_user):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Event not found")
 
     return (await _decorate([event], current_user))[0]
 
@@ -214,13 +232,26 @@ async def update_event(
 
     updates = data.model_dump(exclude_none=True)
 
-    # Validate the resulting window, not just the supplied half.
-    new_start = data.start_at or event["start_at"]
-    new_end = data.end_at or event["end_at"]
-    if str(new_end) <= str(new_start):
+    # The same per-role type rules as creation (a student must not turn their
+    # meeting into an institute-wide "holiday" or an "exam").
+    if data.event_type:
+        allowed = ROLE_EVENT_TYPES.get(current_user.role, set())
+        if data.event_type not in allowed:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"As a {current_user.role} you can create: {', '.join(sorted(allowed))}.",
+            )
+
+    # Validate the resulting window, not just the supplied half. Compare real
+    # datetimes: str(datetime) and the DB's ISO strings sort differently.
+    new_start = _as_datetime(data.start_at or event["start_at"])
+    new_end = _as_datetime(data.end_at or event["end_at"])
+    if new_end <= new_start:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "The event must end after it starts."
         )
+    if new_end - new_start > MAX_EVENT_DURATION:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "An event cannot span more than 30 days.")
 
     if data.course_id:
         authz.assert_course_staff(data.course_id, current_user)

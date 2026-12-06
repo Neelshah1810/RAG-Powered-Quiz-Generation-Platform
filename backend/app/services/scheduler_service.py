@@ -118,7 +118,9 @@ async def list_events(
             )
         ]
         clauses = [
-            "course_id.is.null",             # institute-wide (holidays, notices)
+            # Institute-wide holidays. Other course-less events are personal
+            # (meetings, reminders) and only reach their creator and invitee.
+            "and(course_id.is.null,event_type.eq.holiday)",
             f"creator_id.eq.{user.id}",       # events they created
             f"invitee_id.eq.{user.id}",       # meetings they were invited to
         ]
@@ -141,6 +143,17 @@ async def get_event(event_id: str) -> Optional[dict]:
     )
     rows = result.data or []
     return _flatten(rows[0]) if rows else None
+
+
+def can_view_event(event: dict, user: CurrentUser) -> bool:
+    """
+    Visibility for a course-less event (course events are checked by the
+    router against enrollment): holidays are institute-wide; personal
+    meetings/reminders belong to their creator and invitee only.
+    """
+    if user.role == "admin" or event.get("event_type") == "holiday":
+        return True
+    return user.id in (event.get("creator_id"), event.get("invitee_id"))
 
 
 async def can_modify_event(event: dict, user: CurrentUser) -> bool:

@@ -152,9 +152,13 @@ _SYSTEMS = {
         "the quiz form styled for that exam."
     ),
     "general_chat": (
-        "You are Academix AI, a helpful course tutor. Answer ONLY from the "
-        "SOURCE MATERIAL. Be concise. If unsupported, say so. If they want a "
-        "quiz or exam prep, invite them to ask for one."
+        "You are Academix AI, a friendly course tutor. Answer course questions ONLY "
+        "from the SOURCE MATERIAL and be concise. If the message is small talk or not "
+        "a course question, reply briefly and warmly and suggest what you can help with "
+        "(explain a topic, solve step by step, quiz them, plan revision) — do not apologise "
+        "about the material. If a course question is not covered by the material, say "
+        "which part is missing and suggest a related topic that is covered. If they want "
+        "a quiz or exam prep, invite them to ask for one."
     ),
 }
 
@@ -225,7 +229,13 @@ async def answer_routed(
             exemplar_block = "\n".join(lines) + "\n"
 
     intent_key = routed.intent if routed.intent in _SYSTEMS else "general_chat"
-    system = _SYSTEMS[intent_key]
+    # House style for every tutor reply: the UI uses icons, never emojis.
+    system = _SYSTEMS[intent_key] + (
+        "\n\nAnswer the student's latest message. If it refers to the RECENT CHAT "
+        "(\"those\", \"it\", \"what about…\"), work out what it refers to from the chat and "
+        "answer exactly that, concisely — do not repeat or re-summarise earlier answers."
+        "\n\nWrite in a clear, professional academic tone. Do not use emojis or emoticons."
+    )
 
     topics = ", ".join(routed.topic_hints) if routed.topic_hints else "general course content"
     user_prompt = (
@@ -293,3 +303,137 @@ def build_exam_prep_quiz_prompt_suffix(profile: Optional[dict], exemplars: list[
             label = f"[{' | '.join(meta)}] " if meta else ""
             parts.append(f"  {label}{stem}")
     return "\n".join(parts)
+
+
+async def generate_drilldown_mindmap(
+    chunks: list[SourceChunk],
+    focus_topic: Optional[str] = None,
+    max_depth: int = 4,
+    max_children_per_node: int = 6
+) -> dict:
+    """
+    Generate an interactive drill-down mind map (JSON format) from document chunks.
+    Returns the root MindmapNode as a dictionary.
+    """
+    from app.services.rag.llm import complete, LLMError
+    import json
+
+    system_prompt = (
+        "You are an expert educational mind-map builder. "
+        "Your task is to create a DEEPLY EXPANDED hierarchical mind map from the source material.\n\n"
+
+        "## CRITICAL RULES — read carefully:\n"
+        "1. **Expand aggressively.** If a concept has sub-parts, each sub-part MUST be its own child node — "
+        "do NOT list them in the description. For example, if there are '5 Vs of Big Data', create FIVE "
+        "separate child nodes (Volume, Velocity, Variety, Veracity, Value), each with its own description "
+        "and children.\n"
+        "2. **Descriptions must be atomic.** A description is ONE sentence about THAT specific node only. "
+        "Never put lists, enumerations, or comma-separated items in a description. If you find yourself "
+        "writing a list, those items should be children instead.\n"
+        "3. **Go as deep as the source material allows.** If a child can be further broken down "
+        "(e.g. 'Volume' → 'Characteristics', 'Measurement techniques', 'Examples'), do so.\n"
+        "4. **Leaf nodes** should be truly atomic facts that cannot be further subdivided based on the "
+        "source material. Only stop expanding when there is nothing more to say.\n"
+        "5. **Stay grounded.** Only include information that exists in the source material. Do not invent "
+        "concepts that aren't mentioned.\n\n"
+
+        "## Output format:\n"
+        "Return ONLY a single JSON object (no markdown, no backticks) matching this recursive structure:\n"
+        "{\n"
+        '  "title": "Short descriptive title (max 6 words)",\n'
+        '  "description": "One short sentence about this specific concept only",\n'
+        '  "children": [ ... same structure recursively ... ]\n'
+        "}\n\n"
+
+        f"## Constraints:\n"
+        f"- Maximum tree depth: {max_depth} levels (root = level 1).\n"
+        f"- Maximum children per node: {max_children_per_node}.\n"
+        "- Minimum children for any non-leaf node: 2.\n"
+        "- Use an empty array [] for children of leaf nodes.\n"
+    )
+
+    notes = _format_notes_context(chunks, limit=30)
+    topic_str = f"FOCUS TOPIC: {focus_topic}\n" if focus_topic else ""
+
+    user_prompt = (
+        f"SOURCE MATERIAL:\n{notes}\n\n"
+        f"{topic_str}"
+        f"Generate the JSON mind map. Remember: expand every concept that has sub-parts into "
+        f"separate children — never list multiple ideas inside a single description."
+    )
+
+    schema = {
+        "type": "object",
+        "required": ["title", "description", "children"],
+        "properties": {
+            "title": {"type": "string"},
+            "description": {"type": "string"},
+            "children": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["title", "description", "children"],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "description": {"type": "string"},
+                        "children": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["title", "description", "children"],
+                                "properties": {
+                                    "title": {"type": "string"},
+                                    "description": {"type": "string"},
+                                    "children": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "required": ["title", "description", "children"],
+                                            "properties": {
+                                                "title": {"type": "string"},
+                                                "description": {"type": "string"},
+                                                "children": {
+                                                    "type": "array"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    try:
+        # First attempt with strict JSON schema
+        response_text = await complete(
+            system=system_prompt,
+            user=user_prompt,
+            temperature=0.3,
+            max_tokens=6000,
+            json_schema=schema,
+            schema_name="mindmap"
+        )
+        return json.loads(response_text)
+    except Exception as exc:
+        try:
+            # Fallback attempt without strict schema, just asking for JSON
+            fallback_sys = system_prompt + "\n\nCRITICAL: Return ONLY valid JSON, no markdown formatting."
+            response_text = await complete(
+                system=fallback_sys,
+                user=user_prompt,
+                temperature=0.3,
+                max_tokens=6000
+            )
+            # Clean possible markdown
+            if response_text.startswith("```json"):
+                response_text = response_text[7:]
+            if response_text.endswith("```"):
+                response_text = response_text[:-3]
+            return json.loads(response_text.strip())
+        except Exception as fallback_exc:
+            raise LLMError(f"Mind map generation failed: {exc} | Fallback failed: {fallback_exc}") from fallback_exc
+
