@@ -7,6 +7,7 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/useAuth'
 import { useChat } from '@/contexts/useChat'
 import BrandLogo from '@/components/common/BrandLogo'
+import UserAvatar from '@/components/common/UserAvatar'
 import {
   LayoutDashboard, Sparkles, BookOpen, Calendar,
   Bell, Users, GraduationCap, MessagesSquare, User as UserIcon, Settings, LogOut
@@ -108,7 +109,7 @@ export default function Sidebar() {
         aria-expanded={menuOpen}
         title="Account"
       >
-        <span className="avatar" style={{ width: 32, height: 32, fontSize: 12 }}>{initial}</span>
+        <UserAvatar avatarUrl={user?.avatar_url} fallback={initial} size={32} fontSize={12} />
         <span className="sidebar-account-text">
           <span className="sidebar-account-name">{displayName}</span>
           <span className="sidebar-account-role">{user?.role}</span>

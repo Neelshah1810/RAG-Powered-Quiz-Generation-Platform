@@ -1693,3 +1693,97 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
   .sidebar-account-text { display: none; }
   .sidebar-account-menu { left: calc(var(--sidebar-collapsed) + 8px); }
 }
+
+/* ── Decorated colour cards ──────────────────────────────────
+   .hero-art  — blueprint grid, two sparkle crosses and a soft wave
+                (dashboard quick-start cards).
+   .banner-art — dotted field and concentric rings (course banners).
+   Both draw on pseudo-elements, so the element's own inline
+   `background` colour still shows through. */
+.hero-art, .banner-art { position: relative; overflow: hidden; isolation: isolate; }
+.hero-art > *, .banner-art > * { position: relative; z-index: 1; }
+.hero-art { border: 0; border-radius: 16px; box-shadow: 0 10px 28px -12px rgba(16, 24, 64, .45); }
+.hero-art::before {
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22'%3E%3Cpath d='M11 2v18M2 11h18' stroke='white' stroke-width='2' stroke-linecap='round' opacity='.85'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22'%3E%3Cpath d='M11 2v18M2 11h18' stroke='white' stroke-width='2' stroke-linecap='round' opacity='.6'/%3E%3C/svg%3E"),
+    linear-gradient(rgba(255,255,255,.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.09) 1px, transparent 1px);
+  background-size: 20px 20px, 16px 16px, 28px 28px, 28px 28px;
+  background-position: right 22px top 46px, right 52px top 18px, -1px -1px, -1px -1px;
+  background-repeat: no-repeat, no-repeat, repeat, repeat;
+  -webkit-mask-image: linear-gradient(100deg, rgba(0,0,0,.35) 0%, #000 55%);
+          mask-image: linear-gradient(100deg, rgba(0,0,0,.35) 0%, #000 55%);
+}
+.hero-art::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 46%; z-index: 0; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 100' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='white' stop-opacity='.22'/%3E%3Cstop offset='1' stop-color='white' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 100 C90 95 140 40 260 22 C320 14 370 18 400 20 L400 100 Z' fill='url(%23g)'/%3E%3Cpath d='M0 100 C90 95 140 40 260 22 C320 14 370 18 400 20' fill='none' stroke='white' stroke-opacity='.35' stroke-width='1.2' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") no-repeat bottom / 100% 100%;
+}
+.hero-art.card:hover { box-shadow: 0 16px 34px -14px rgba(16, 24, 64, .55); transform: translateY(-2px); }
+
+.banner-art::before, .banner-art::after {
+  /* Folded corner: two angled panels in deeper shades of the banner colour. */
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+}
+.banner-art::before {
+  background: rgba(0,0,0,.08);
+  clip-path: polygon(calc(100% - min(28%, 190px)) 0, 100% 0, 100% 100%, calc(100% - min(40%, 270px)) 100%);
+}
+.banner-art::after {
+  background: rgba(0,0,0,.09);
+  clip-path: polygon(calc(100% - min(14%, 95px)) 0, 100% 0, 100% 100%, calc(100% - min(22%, 150px)) 100%);
+}
+
+/* Profile header: flat campus-building silhouette along the bottom edge,
+   left of the institute seal, in a deeper shade of the banner. */
+.profile-banner::before {
+  content: ""; position: absolute; bottom: 0; right: 96px; width: 360px; height: 88px; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 88'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Crect width='360' height='88' fill='white'/%3E%3Cg fill='black'%3E%3Crect x='90' y='60' width='8' height='28'/%3E%3Crect x='114' y='60' width='8' height='28'/%3E%3Crect x='138' y='60' width='8' height='28'/%3E%3Crect x='204' y='60' width='8' height='28'/%3E%3Crect x='228' y='60' width='8' height='28'/%3E%3Crect x='252' y='60' width='8' height='28'/%3E%3Crect x='164' y='66' width='22' height='22' rx='11'/%3E%3Crect x='164' y='77' width='22' height='11'/%3E%3C/g%3E%3C/mask%3E%3C/defs%3E%3Cg fill='black' fill-opacity='.24' mask='url%28%23m%29'%3E%3Crect x='50' y='54' width='250' height='34'/%3E%3Cpath d='M80 54 L175 28 L270 54Z'/%3E%3Crect x='160' y='14' width='30' height='16'/%3E%3Cpath d='M155 14 h40 l-20 -12z'/%3E%3Crect x='0' y='66' width='50' height='22'/%3E%3Crect x='300' y='62' width='60' height='26'/%3E%3C/g%3E%3C/svg%3E") no-repeat bottom right / contain;
+}
+@media (max-width: 640px) { .profile-banner::before { right: 84px; width: 240px; height: 59px; } }
+
+/* ── Profile picture picker ──────────────────────────────── */
+.profile-avatar-wrap { position: relative; flex-shrink: 0; }
+.profile-avatar-edit {
+  position: absolute; right: 2px; bottom: 4px; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer; color: var(--color-text);
+  background: var(--color-surface); border: 1px solid var(--color-border); box-shadow: var(--shadow-2);
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+.profile-avatar-edit:hover { background: var(--color-surface-2); transform: scale(1.06); }
+.profile-avatar-edit:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.avatar-picker { max-width: 600px; }
+.avatar-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; }
+.avatar-choice {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px 6px 10px; border-radius: 12px; border: 2px solid transparent; background: transparent;
+  cursor: pointer; font: inherit; color: var(--color-text-2);
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.avatar-choice:hover { background: var(--color-surface-2); }
+.avatar-choice:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.avatar-choice.selected { border-color: var(--color-primary); background: var(--color-primary-bg); color: var(--color-primary); }
+.avatar-choice-img {
+  width: 64px; height: 64px; border-radius: 50%; overflow: hidden; display: grid; place-items: center;
+  color: #fff; font-weight: 600; font-size: 22px; transition: transform var(--dur-fast) var(--ease-out);
+}
+.avatar-choice:hover .avatar-choice-img { transform: scale(1.05); }
+.avatar-choice-label { font-size: 12.5px; font-weight: 500; }
+.avatar-choice-check {
+  position: absolute; top: 6px; right: 8px; width: 20px; height: 20px; border-radius: 50%;
+  display: grid; place-items: center; color: #fff; background: var(--color-primary);
+}
+.avatar-picker { max-width: 640px; }
+.avatar-picker .modal-body { padding-top: 16px; }
+.avatar-picker-section { margin-top: 18px; }
+.avatar-picker-section h4 {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600;
+  color: var(--color-text-2); text-transform: none;
+}
+.avatar-picker-tag {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--color-primary-bg); color: var(--color-primary);
+}
+.avatar-picker { display: flex; flex-direction: column; overflow: hidden; }
+.avatar-picker .modal-body { overflow-y: auto; min-height: 0; }
