@@ -1642,3 +1642,7 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
 @container (max-width: 980px) {
   .qz-side-collapse { display: none; }
 }
+
+/* Scheduler: date + time-dropdown pair for event start/end */
+.sched-when { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; }
+@media (max-width: 480px) { .sched-when { grid-template-columns: 1fr; } }

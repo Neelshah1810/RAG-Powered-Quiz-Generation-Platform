@@ -24,6 +24,53 @@ const EVENT_COLORS: Record<string, string> = {
   other: '#9E9E9E',        // Grey
 }
 
+// ── Start/End pickers ─────────────────────────────────────────
+// Values are local "yyyy-MM-ddTHH:mm" strings. Each is edited as a date
+// input plus a time dropdown in 15-minute steps — far easier than the
+// browser's segmented datetime-local field (Safari has no time picker).
+const pad = (n: number) => String(n).padStart(2, '0')
+const splitLocal = (v: string) => ({ date: v.slice(0, 10), time: v.slice(11, 16) })
+const joinLocal = (date: string, time: string) => (date && time ? `${date}T${time}` : '')
+const shiftLocal = (v: string, minutes: number) => {
+  const d = new Date(v)
+  d.setMinutes(d.getMinutes() + minutes)
+  return format(d, "yyyy-MM-dd'T'HH:mm")
+}
+const minutesBetween = (a: string, b: string) => Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000)
+const timeLabel = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`
+}
+const durationLabel = (mins: number) => {
+  if (mins < 60) return `${mins} min`
+  const h = Math.floor(mins / 60), m = mins % 60
+  return m ? `${h} hr ${m} min` : `${h} hr${h > 1 ? 's' : ''}`
+}
+const TIME_SLOTS = Array.from({ length: 96 }, (_, i) => `${pad(Math.floor(i / 4))}:${pad((i % 4) * 15)}`)
+
+function TimeSelect({ value, onChange, after, ariaLabel }: {
+  value: string
+  onChange: (hhmm: string) => void
+  /** For the end time on the same day as the start: hide earlier slots, show durations. */
+  after?: string
+  ariaLabel: string
+}) {
+  const slots = TIME_SLOTS.includes(value) || !value ? TIME_SLOTS : [...TIME_SLOTS, value].sort()
+  const visible = after ? slots.filter(t => t > after) : slots
+  const toMins = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m }
+  return (
+    <select className="input" value={value} onChange={e => onChange(e.target.value)} aria-label={ariaLabel}>
+      {!value && <option value="">Select time</option>}
+      {value && after && value <= after && <option value={value}>{timeLabel(value)}</option>}
+      {visible.map(t => (
+        <option key={t} value={t}>
+          {timeLabel(t)}{after ? ` (${durationLabel(toMins(t) - toMins(after))})` : ''}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 export default function SchedulerPage() {
   const { user } = useAuth()
   const [currentMonth, setCurrentMonth] = useState(new Date())
@@ -185,15 +232,25 @@ export default function SchedulerPage() {
   }
 
   // Double-click a date → the create form opens pre-filled for that day (9–10 AM).
-  const openCreateForDay = (day: Date) => {
+  const openCreateForDay = (day: Date, hour = 9) => {
     resetForm()
-    const ymd = format(day, 'yyyy-MM-dd')
-    setFormDate(ymd)
-    setFormStart(`${ymd}T09:00`)
-    setFormEnd(`${ymd}T10:00`)
+    const start = new Date(day)
+    start.setHours(hour, 0, 0, 0)
+    const value = format(start, "yyyy-MM-dd'T'HH:mm")
+    setFormDate(value.slice(0, 10))
+    setFormStart(value)
+    setFormEnd(shiftLocal(value, 60))
     setEditing(null)
     setSelectedEvent(null)
     setShowCreate(true)
+  }
+
+  // Moving the start moves the end too, keeping the event's length.
+  const changeStart = (next: string) => {
+    if (!next) return
+    const duration = formStart && formEnd ? minutesBetween(formStart, formEnd) : 60
+    setFormStart(next)
+    setFormEnd(shiftLocal(next, duration > 0 ? duration : 60))
   }
 
   const resetForm = () => {
@@ -246,7 +303,7 @@ export default function SchedulerPage() {
           Scheduler
           {loading && <Loader2 size={18} className="spin" color="var(--color-text-3)" />}
         </h1>
-        <button className="btn btn-primary" onClick={() => { resetForm(); setEditing(null); setShowCreate(true) }}>
+        <button className="btn btn-primary" onClick={() => openCreateForDay(new Date(), Math.min(new Date().getHours() + 1, 23))}>
           <Plus size={16} /> New Event
         </button>
       </div>
@@ -472,16 +529,28 @@ export default function SchedulerPage() {
                   <input className="input" type="date" value={formDate} onChange={e => setFormDate(e.target.value)} />
                 </div>
               ) : (
-                <div className="grid-2">
+                <>
                   <div className="input-group">
                     <label className="input-label">Start *</label>
-                    <input className="input" type="datetime-local" value={formStart} onChange={e => setFormStart(e.target.value)} />
+                    <div className="sched-when">
+                      <input className="input" type="date" aria-label="Start date" value={splitLocal(formStart).date}
+                        onChange={e => changeStart(joinLocal(e.target.value, splitLocal(formStart).time || '09:00'))} />
+                      <TimeSelect ariaLabel="Start time" value={splitLocal(formStart).time}
+                        onChange={t => changeStart(joinLocal(splitLocal(formStart).date || format(new Date(), 'yyyy-MM-dd'), t))} />
+                    </div>
                   </div>
                   <div className="input-group">
                     <label className="input-label">End *</label>
-                    <input className="input" type="datetime-local" value={formEnd} onChange={e => setFormEnd(e.target.value)} />
+                    <div className="sched-when">
+                      <input className="input" type="date" aria-label="End date" value={splitLocal(formEnd).date}
+                        min={splitLocal(formStart).date || undefined}
+                        onChange={e => setFormEnd(joinLocal(e.target.value, splitLocal(formEnd).time || '10:00'))} />
+                      <TimeSelect ariaLabel="End time" value={splitLocal(formEnd).time}
+                        after={splitLocal(formEnd).date === splitLocal(formStart).date ? splitLocal(formStart).time : undefined}
+                        onChange={t => setFormEnd(joinLocal(splitLocal(formEnd).date || splitLocal(formStart).date, t))} />
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               <div className="input-group">
