@@ -1152,11 +1152,6 @@ export default function QuizGenerationPage() {
           <button className="btn btn-secondary btn-sm qz-collapse" onClick={() => navigate('/quiz/history')} title="Quiz history">
             <History size={15} /> <span>History</span>
           </button>
-          {messages.length > 0 && (
-            <button className="btn btn-ghost btn-icon" onClick={() => void newChat()} disabled={busy} title="New chat" aria-label="New chat">
-              <SquarePen size={17} />
-            </button>
-          )}
         </div>
       </header>
 
