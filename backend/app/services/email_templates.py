@@ -127,7 +127,7 @@ def _button(label: str, url: str) -> str:
 
 def _code_box(code: str) -> str:
     half = (len(code) + 1) // 2
-    grouped = f"{_e(code[:half])}&nbsp;&nbsp;{_e(code[half:])}" if len(code) > 6 else _e(code)
+    grouped = f"{_e(code[:half])}&nbsp;{_e(code[half:])}" if len(code) > 6 else _e(code)
     return (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0;"><tr>'
         f'<td align="center" style="background:{SOFT};border:1px dashed #aecbfa;border-radius:12px;padding:20px 12px;">'
