@@ -50,11 +50,11 @@ export default function StudentDashboard() {
       <div className="grid-3 stagger" style={{ marginBottom: 24 }}>
         {/* Quick Start: Quiz Generation */}
         <div
-          className="card"
+          className="card hero-art"
           style={{
             padding: 24,
             cursor: 'pointer',
-            background: 'linear-gradient(135deg, #4285F4, #1a56c8)',
+            background: 'linear-gradient(135deg, #2B63E8, #1437B8)',
             color: 'white',
           }}
           onClick={() => navigate('/quiz')}

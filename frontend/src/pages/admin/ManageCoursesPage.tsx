@@ -267,7 +267,7 @@ export default function ManageCoursesPage() {
         <div className="grid-3 stagger">
           {courses.map(course => (
             <div key={course.id} className="card" style={{ overflow: 'hidden' }}>
-              <div style={{ background: course.banner_color, padding: '16px 20px', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div className="banner-art" style={{ background: course.banner_color, padding: '16px 20px', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div style={{ flex: 1, minWidth: 0, paddingRight: 8 }}>
                   <h3 style={{ color: 'white', fontSize: 16 }}>{course.name}</h3>
                   <p style={{ opacity: 0.8, fontSize: 12, marginTop: 2 }}>{course.code}</p>
