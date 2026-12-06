@@ -184,6 +184,18 @@ export default function SchedulerPage() {
     }
   }
 
+  // Double-click a date → the create form opens pre-filled for that day (9–10 AM).
+  const openCreateForDay = (day: Date) => {
+    resetForm()
+    const ymd = format(day, 'yyyy-MM-dd')
+    setFormDate(ymd)
+    setFormStart(`${ymd}T09:00`)
+    setFormEnd(`${ymd}T10:00`)
+    setEditing(null)
+    setSelectedEvent(null)
+    setShowCreate(true)
+  }
+
   const resetForm = () => {
     setFormTitle('')
     setFormType(user?.role === 'student' ? 'meeting' : 'lecture')
@@ -281,7 +293,9 @@ export default function SchedulerPage() {
           const dayEvents = getEventsForDay(day)
           return (
             <div key={day.toISOString()}
-              className={`calendar-day ${!isSameMonth(day, currentMonth) ? 'other-month' : ''} ${isToday(day) ? 'today' : ''}`}>
+              className={`calendar-day ${!isSameMonth(day, currentMonth) ? 'other-month' : ''} ${isToday(day) ? 'today' : ''}`}
+              onDoubleClick={() => openCreateForDay(day)}
+              title={`Double-click to add an event on ${format(day, 'd MMM yyyy')}`}>
               <div className={isToday(day) ? 'day-number' : ''} style={{ fontSize: 13, marginBottom: 4, fontWeight: isToday(day) ? 600 : 400 }}>
                 {format(day, 'd')}
               </div>
@@ -290,7 +304,8 @@ export default function SchedulerPage() {
                 return (
                   <div key={ev.id} className="event-chip"
                     style={{ background: color + '22', color: color, borderLeft: `3px solid ${color}` }}
-                    onClick={() => setSelectedEvent(ev)} title={ev.title}>
+                    onClick={() => setSelectedEvent(ev)}
+                    onDoubleClick={e => e.stopPropagation()} title={ev.title}>
                     {ev.title}
                   </div>
                 )

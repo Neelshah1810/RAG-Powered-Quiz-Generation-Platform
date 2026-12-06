@@ -1172,7 +1172,7 @@ body { background: var(--color-surface-2); text-rendering: optimizeLegibility; }
 .page-header { gap: 12px; flex-wrap: wrap; }
 
 /* Calendar cells feel interactive */
-.calendar-day { transition: background var(--dur-fast) ease; }
+.calendar-day { transition: background var(--dur-fast) ease; user-select: none; }
 .calendar-day:hover { background: #f8fafd; }
 .event-chip { transition: transform var(--dur-fast) ease, filter var(--dur-fast) ease; }
 .event-chip:hover { transform: translateX(2px); filter: brightness(.97); }
