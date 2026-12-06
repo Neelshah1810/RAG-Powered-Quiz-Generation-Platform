@@ -414,7 +414,7 @@ function Thread({ group, onGroupGone }: { group: ChatGroup; onGroupGone: () => v
           {!loading && messages.length === 0 && group.is_direct && (
             <div className="cx-empty" style={{ flex: 1 }}>
               <div className="cx-group-avatar" style={{ background: group.color, width: 64, height: 64, fontSize: 22 }}>{initials(group.name)}</div>
-              <p style={{ fontSize: 14 }}>This is the start of your conversation with <strong>{group.name}</strong>. Say hi 👋</p>
+              <p style={{ fontSize: 14 }}>This is the start of your conversation with <strong>{group.name}</strong>. Say hello to get started.</p>
             </div>
           )}
           {!loading && messages.map((m, i) => {

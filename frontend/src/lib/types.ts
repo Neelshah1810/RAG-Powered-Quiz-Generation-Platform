@@ -247,6 +247,34 @@ export interface GeneratedSet {
   course_code?: string
   generation_config?: Record<string, any>
   questions: GeneratedQuestion[]
+  /** Notices from generation (e.g. "following the Internal paper pattern"). */
+  warnings?: string[]
+}
+
+/** One section of a course's Internal/External paper pattern. */
+export interface BlueprintSection {
+  label: string
+  question_type: string
+  count: number
+  attempt: number
+  marks_each: number
+  bloom_level?: string | null
+  topic?: string | null
+}
+
+export interface Blueprint {
+  exam_type: 'internal' | 'external'
+  source: 'teacher' | 'past_papers'
+  total_marks?: number | null
+  duration_minutes?: number | null
+  instructions?: string | null
+  sections: BlueprintSection[]
+}
+
+export interface BlueprintLookup {
+  exists: boolean
+  blueprint: Blueprint | null
+  summary: string | null
 }
 
 export interface QuizAttempt {
@@ -297,4 +325,17 @@ export interface PaginatedResponse<T> {
   total: number
   page: number
   page_size: number
+}
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const SOURCE_REF = new RegExp(
+  `\\s*[([]\\s*(?:sources?|chunks?)(?:\\s*ids?)?\\s*[:#]?\\s*${UUID}(?:\\s*[,;]\\s*${UUID})*\\s*[)\\]]`
+  + `|\\s*(?:sources?|chunks?)(?:\\s*ids?)?\\s*[:#]\\s*${UUID}(?:\\s*[,;]\\s*${UUID})*`
+  + `|\\s*${UUID}`,
+  'gi',
+)
+
+/** Remove internal source/chunk ids an older quiz may contain ("(Source: f873ce80-…)"). */
+export function cleanStudentText(text?: string | null): string {
+  return (text || '').replace(SOURCE_REF, '').replace(/\s+([.,;:])/g, '$1').trim()
 }

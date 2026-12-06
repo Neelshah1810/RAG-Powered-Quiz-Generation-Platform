@@ -7,7 +7,7 @@ import { useSearchParams } from 'react-router-dom'
 import api, { toastApiError } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
 import type { User } from '@/lib/types'
-import { Plus, Search, Trash2, KeyRound } from 'lucide-react'
+import { Plus, Search, Trash2, KeyRound, X } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 type RoleTab = 'admin' | 'teacher' | 'student'
@@ -89,8 +89,9 @@ export default function ManageUsersPage() {
         email: formEmail, full_name: formName,
         password: formPassword, role: formRole,
         department: formDept || null,
+        send_invite: true,
       })
-      toast.success('User created')
+      toast.success(`User created. Invitation emailed to ${formEmail.trim()}`)
       setShowCreate(false)
       setFormEmail(''); setFormName(''); setFormPassword(''); setFormRole('student'); setFormDept('')
       loadUsers()
@@ -241,7 +242,7 @@ export default function ManageUsersPage() {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Add User</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="input-group">
@@ -285,7 +286,7 @@ export default function ManageUsersPage() {
           <div className="modal" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Reset password</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setResetFor(null)}>✕</button>
+              <button className="btn btn-ghost btn-icon" onClick={() => setResetFor(null)} aria-label="Close"><X size={18} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <p className="text-muted text-small">Set a new password for <strong>{resetFor.full_name}</strong> ({resetFor.email}). Share it with them securely.</p>

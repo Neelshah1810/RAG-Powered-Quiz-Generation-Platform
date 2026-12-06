@@ -53,11 +53,14 @@ class QuizGenerationRequest(BaseModel):
     It maps to a full GenerationRequest with mode='quiz_generation' and style_aware=False.
     """
     course_id: str
+    # normal = free practice; internal/external = follow that paper style
+    # (falls back to normal when the course has none).
+    quiz_kind: Literal["normal", "internal", "external"] = "normal"
     topic_tags: list[str] = Field(default_factory=list)
     question_count: int = Field(default=5, ge=1, le=50)
     difficulty: Difficulty = "medium"
     question_types: list[QuestionType] = Field(default_factory=lambda: ["mcq", "short_answer"])
-    prompt: Optional[str] = None
+    prompt: Optional[str] = Field(default=None, max_length=1000)
 
     def to_generation_request(self) -> GenerationRequest:
         return GenerationRequest(
@@ -376,15 +379,37 @@ class CourseCorpusStatus(BaseModel):
 
 # ── Conversational tutor (Quiz Generation chat) ──────────────────────────────
 
+_HISTORY_ITEM_CHARS = 2500
+_HISTORY_TURNS = 12
+
+
 class ChatHistoryItem(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=4000)
+    content: str
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _shorten(cls, value: Any) -> str:
+        # Context only: a long earlier answer (e.g. a revision plan) must not
+        # make every later message fail validation. Keep its start and end.
+        text = str(value or "")
+        if len(text) <= _HISTORY_ITEM_CHARS:
+            return text
+        head = _HISTORY_ITEM_CHARS * 2 // 3
+        tail = _HISTORY_ITEM_CHARS - head - 20
+        return f"{text[:head]}\n[…]\n{text[-tail:]}"
 
 
 class ChatRequest(BaseModel):
     course_id: str
     message: str = Field(min_length=1, max_length=2000)
-    history: list[ChatHistoryItem] = Field(default_factory=list, max_length=12)
+    history: list[ChatHistoryItem] = Field(default_factory=list)
+
+    @field_validator("history", mode="before")
+    @classmethod
+    def _recent_turns(cls, value: Any) -> Any:
+        # Only the most recent turns matter; don't reject a long conversation.
+        return value[-_HISTORY_TURNS:] if isinstance(value, list) else value
 
 
 class ChatSource(BaseModel):

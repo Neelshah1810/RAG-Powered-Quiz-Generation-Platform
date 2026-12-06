@@ -92,6 +92,39 @@ Run the backend and frontend as two services.
 
 If `VITE_API_URL` is missing or wrong, API calls hit the frontend itself and get `index.html` back; the app now rejects that and logs `Expected JSON ... but got HTML` in the browser console.
 
+## Email (Gmail)
+
+Academix AI emails people from a Gmail account (free; Gmail allows about 500 emails a day):
+
+| Email | When |
+|---|---|
+| **Sign-in code** | "Email me a sign-in code" on the login page (passwordless login) |
+| **Password reset code** | "Forgot password?" on the login page |
+| **Invitation** | An admin creates a student/teacher/admin in Manage Users |
+| **Notice** | Every Notice Board notification, sent to everyone who can see it (not the author) |
+
+Codes are generated and checked by Supabase Auth (single use, expire after its Email OTP
+expiration, 1 hour by default). The backend only delivers them, so no extra tables are needed.
+Requests are throttled to one code per address every 45 s and six per hour, and unknown
+addresses get the same reply as real ones.
+
+Set these in `backend/.env` (and in Railway's backend variables):
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=you@gmail.com
+SMTP_PASSWORD=<16-character Google App Password>
+EMAIL_FROM_NAME=Academix AI
+```
+
+`SMTP_PASSWORD` must be a Google **App Password** (myaccount.google.com/apppasswords, which
+needs 2-Step Verification), not the normal Gmail password.
+Set the public app URL in `FRONTEND_URL` so links and the logo in emails work.
+
+API: `POST /api/auth/email-code {email}` and `POST /api/auth/password-reset {email}`.
+`POST /api/auth/signup` accepts `send_invite` (default `true`).
+
 ## Chat (Teams/WhatsApp-style)
 
 Sidebar → **Chat**, for every role.
@@ -159,37 +192,124 @@ Password for all: `password123`
 - Scheduler and Notice Board with role-based isolation
 - Admin user/course management
 
+## RAG Quiz Engine — architecture
+
+```mermaid
+flowchart TB
+    subgraph Teacher
+        T1[Upload notes / slides / past papers<br/>Classwork]
+        T2[Save Internal / External pattern<br/>Paper Style page]
+    end
+
+    subgraph Ingestion["Ingestion (background thread)"]
+        P[Parse PDF / DOCX / PPTX] --> C[Chunk ~400 words + overlap]
+        C --> E[Embed with Jina<br/>384-d vectors]
+        E --> DB1[(content_chunks<br/>pgvector + full-text)]
+        P -- past paper --> X[LLM extracts each question<br/>marks · section · type · Bloom]
+        X --> DB2[(pyq_questions)]
+        DB2 --> SP[compute_style_profile]
+    end
+
+    T1 --> P
+    T2 --> BP[(style_profiles<br/>teacher blueprint)]
+    SP --> BP
+
+    subgraph Student
+        S1["Quiz form: Normal / Internal / External<br/>+ text like 'only MCQs on sorting'"]
+    end
+
+    subgraph Engine["Quiz engine (quiz_engine.py)"]
+        R[Read the request text<br/>types · count · difficulty · topic] --> PL{Internal or External<br/>and a blueprint exists?}
+        PL -- yes --> SEC[Plan = blueprint sections<br/>type · count · attempt · marks]
+        PL -- no --> NOR[Plan = one normal section<br/>+ notice]
+        SEC --> RET
+        NOR --> RET
+        RET[Hybrid retrieval per section<br/>vector + keyword · notes/textbook only] --> GEN
+        GEN[Generate each section in parallel<br/>strict JSON · marks set by code] --> VER
+        VER[Normalise · de-duplicate · verify<br/>against cited sources] --> TOP{Section short?}
+        TOP -- yes, up to 2 rounds --> GEN
+        TOP -- no --> SAVE[(generated_sets +<br/>generated_questions)]
+    end
+
+    S1 --> R
+    BP --> PL
+    DB1 --> RET
+
+    subgraph LLM["LLM layer (llm.py)"]
+        L1[Retries + backoff + Retry-After] --> L2[Quality-ordered fallback<br/>gpt-oss-120b → 20b → qwen]
+        L2 --> L3[Circuit breaker · deadline ·<br/>concurrency gate · JSON repair]
+    end
+
+    GEN -.-> LLM
+    VER -.-> LLM
+    X -.-> LLM
+    LLM --> G[(Groq API)]
+    SAVE --> UI[Quiz UI grouped by section<br/>auto-marks MCQ / TF / blanks]
+```
+
+**How a quiz is made**
+
+1. **Normal quiz** uses the student's count and question types.
+2. **Internal / External** follows that subject's paper: the pattern the teacher saved on the Paper Style page, or one learned from uploaded past papers. With neither, the student gets a normal quiz and a notice saying so.
+3. **Words in the request win:** "only MCQs", "10 short questions", "hard" narrow types, count and difficulty. In a paper-style quiz, asking for one type keeps only that paper's matching section(s).
+4. Each section is generated separately; question type, marks and section label are set by code, so the paper can't drift. Questions are verified against the cited notes, and any section that comes back short is topped up.
+5. Facts come only from notes/textbooks — never from past-paper text or other students' private uploads.
+
 ## Student Quiz Generation API
 
 ### `POST /api/rag/quiz/generate`
 
-A simplified endpoint for student quiz generation. It accepts a minimal payload and internally routes through the full RAG pipeline with `mode=quiz_generation` and `style_aware=False`, ensuring PYQ content is never exposed to students (PRD §14).
-
-**Request body:**
-
 ```json
 {
   "course_id": "uuid",
-  "topic_tags": ["sorting", "trees"],
+  "quiz_kind": "normal",
+  "topic_tags": ["sorting"],
   "question_count": 5,
   "difficulty": "medium",
   "question_types": ["mcq", "short_answer"],
-  "prompt": "optional free-text steer"
+  "prompt": "only MCQs on sorting"
 }
 ```
 
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `course_id` | `string` | *required* | UUID of the course |
-| `topic_tags` | `string[]` | `[]` | Optional topic filters |
-| `question_count` | `int` | `5` | 1–50 |
-| `difficulty` | `string` | `"medium"` | `easy`, `medium`, or `hard` |
-| `question_types` | `string[]` | `["mcq","short_answer"]` | `mcq`, `short_answer`, `long_answer`, `true_false`, `fill_blank` |
-| `prompt` | `string?` | `null` | Free-text guidance for the LLM |
+| Field | Default | Notes |
+|---|---|---|
+| `quiz_kind` | `normal` | `normal`, `internal` or `external` (internal/external follow the paper pattern) |
+| `question_count` | `5` | Normal quizzes only — a paper decides its own count |
+| `question_types` | `["mcq","short_answer"]` | Overridden by types named in `prompt` |
+| `prompt` | `null` | Free text: topic plus optional "only MCQs", "10 questions", "hard" |
 
-**Response:** Same `GeneratedSetResponse` as `/api/rag/generate`.
+The response is a `GeneratedSetResponse` plus `warnings` (e.g. *"Following the Internal paper pattern…"*); `generation_config` records the sections, blueprint source and the models that answered.
 
-> For **style-aware exam prep** (student wants questions styled like past papers), use the original `/api/rag/generate` with `style_aware=true` and `exam_type` set.
+### `GET /api/rag/blueprint/{course_id}/{internal|external}`
+
+The paper pattern a quiz will follow (sections, types, counts, marks — never questions), or `{"exists": false}`.
+
+### LLM settings (`backend/.env`)
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Primary generation model |
+| `GROQ_VERIFY_MODEL` | `openai/gpt-oss-20b` | Checks each question; if it equals `GROQ_MODEL`, a different model is used automatically so the two never share one rate-limit budget |
+| `GROQ_FALLBACK_MODELS` | `gpt-oss-120b, gpt-oss-20b, qwen3.8-27b, llama-3.3-70b` | Quality-ordered fallbacks |
+| `LLM_MAX_CONCURRENCY` | `2` | Parallel Groq calls per server (raise on a paid tier) |
+| `LLM_CONTEXT_CHAR_BUDGET` | `14000` | Notes sent per generation call |
+| `LLM_TOTAL_TIMEOUT_SECONDS` | `150` | Ceiling for one call incl. retries/fallbacks |
+
+> The Groq free tier allows about 8,000 tokens per minute **per model**. To stay inside it, verification runs on a different model from generation, its batches run in parallel across models, prompts list each source passage once, and `max_tokens` is sized to the real reply (Groq counts prompt + `max_tokens` against the budget). A typical 6–15 question quiz takes 5–10 s. Several large quizzes in the same minute (e.g. many students at once) still queue on the free tier — use Groq's Developer tier in production.
+
+### Saved tutor chats — `/api/rag/conversations`
+
+Every Quiz Generation chat is saved automatically (table `tutor_conversations`, migration `008`), including quizzes, the student's answers and results. The page shows them in a ChatGPT-style sidebar; `?c=<id>` in the URL opens a chat.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/rag/conversations` | The caller's chats, newest first (no transcripts) |
+| `POST` | `/api/rag/conversations` | Create `{course_id, title, messages, state}` |
+| `GET` | `/api/rag/conversations/{id}` | One chat with its transcript |
+| `PUT` | `/api/rag/conversations/{id}` | Save transcript / rename / change course |
+| `DELETE` | `/api/rag/conversations/{id}` | Delete |
+
+Chats are private to their owner (others get 404); a chat holds at most 600 messages / 4 MB.
 
 ### `POST /api/rag/mindmap/generate`
 

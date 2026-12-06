@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { X, ExternalLink, Download } from 'lucide-react'
+import { X, ExternalLink, Download, FileText } from 'lucide-react'
 
 interface FilePreviewModalProps {
   url: string
@@ -122,7 +122,7 @@ export default function FilePreviewModal({ url, fileName, onClose }: FilePreview
 
               {!isImage && !isPdf && !isOffice && !isTextBased && (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 20, gap: 16 }}>
-                  <div style={{ fontSize: 48 }}>📄</div>
+                  <FileText size={48} strokeWidth={1.5} color="var(--color-text-3)" />
                   <div style={{ textAlign: 'center' }}>
                     <p style={{ fontWeight: 500, marginBottom: 8 }}>Preview not available for this file format.</p>
                     <p className="text-muted">Please download the file to view its contents.</p>

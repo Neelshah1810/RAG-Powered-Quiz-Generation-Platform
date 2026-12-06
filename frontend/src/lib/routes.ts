@@ -14,6 +14,7 @@ const loaders = {
   CoursePage: () => import('@/pages/classroom/CoursePage'),
   AssignmentPage: () => import('@/pages/classroom/AssignmentPage'),
   QuizGenerationPage: () => import('@/pages/rag/QuizGenerationPage'),
+  QuizHistoryPage: () => import('@/pages/rag/QuizHistoryPage'),
   PaperStylePage: () => import('@/pages/rag/PaperStylePage'),
   SchedulerPage: () => import('@/pages/scheduler/SchedulerPage'),
   NoticeBoardPage: () => import('@/pages/notices/NoticeBoardPage'),
@@ -55,7 +56,7 @@ export const pages = Object.fromEntries(
 export function prefetchPages(role?: string) {
   const common: PageName[] = ['DashboardPage', 'ClassroomPage', 'CoursePage', 'ChatPage', 'SchedulerPage', 'NoticeBoardPage']
   const byRole: Record<string, PageName[]> = {
-    student: ['QuizGenerationPage', 'AssignmentPage'],
+    student: ['QuizGenerationPage', 'QuizHistoryPage', 'AssignmentPage'],
     teacher: ['PaperStylePage', 'AssignmentPage'],
     admin: ['ManageUsersPage', 'ManageCoursesPage'],
   }

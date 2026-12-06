@@ -170,7 +170,11 @@ def chunk_text(
 PYQ_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["questions"],
+    # Strict structured output requires EVERY property to be listed here (the
+    # nullable ones included). Omitting total_marks/duration_minutes made Groq
+    # reject the schema, so PYQ extraction never ran and no style profile was
+    # ever learned.
+    "required": ["total_marks", "duration_minutes", "questions"],
     "properties": {
         "total_marks": {
             "type": ["integer", "null"],

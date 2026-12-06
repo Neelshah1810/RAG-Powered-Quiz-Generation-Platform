@@ -152,9 +152,13 @@ _SYSTEMS = {
         "the quiz form styled for that exam."
     ),
     "general_chat": (
-        "You are Academix AI, a helpful course tutor. Answer ONLY from the "
-        "SOURCE MATERIAL. Be concise. If unsupported, say so. If they want a "
-        "quiz or exam prep, invite them to ask for one."
+        "You are Academix AI, a friendly course tutor. Answer course questions ONLY "
+        "from the SOURCE MATERIAL and be concise. If the message is small talk or not "
+        "a course question, reply briefly and warmly and suggest what you can help with "
+        "(explain a topic, solve step by step, quiz them, plan revision) — do not apologise "
+        "about the material. If a course question is not covered by the material, say "
+        "which part is missing and suggest a related topic that is covered. If they want "
+        "a quiz or exam prep, invite them to ask for one."
     ),
 }
 
@@ -225,7 +229,13 @@ async def answer_routed(
             exemplar_block = "\n".join(lines) + "\n"
 
     intent_key = routed.intent if routed.intent in _SYSTEMS else "general_chat"
-    system = _SYSTEMS[intent_key]
+    # House style for every tutor reply: the UI uses icons, never emojis.
+    system = _SYSTEMS[intent_key] + (
+        "\n\nAnswer the student's latest message. If it refers to the RECENT CHAT "
+        "(\"those\", \"it\", \"what about…\"), work out what it refers to from the chat and "
+        "answer exactly that, concisely — do not repeat or re-summarise earlier answers."
+        "\n\nWrite in a clear, professional academic tone. Do not use emojis or emoticons."
+    )
 
     topics = ", ".join(routed.topic_hints) if routed.topic_hints else "general course content"
     user_prompt = (

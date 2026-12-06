@@ -56,6 +56,19 @@ def _merge_chunks(*groups: list[SourceChunk], limit: int) -> list[SourceChunk]:
     return merged
 
 
+def _course_only(chunks: list[SourceChunk]) -> list[SourceChunk]:
+    """
+    Drop students' private uploads from course-wide results.
+
+    Course-wide searches (match_chunks without p_uploaded_by, and the corpus
+    sample) return every chunk in the course, including other students'
+    `student_personal` notes, which then leaked into chat sources and quiz
+    context. Private chunks reach a student only through
+    `_student_personal_chunks`, which filters by owner.
+    """
+    return [c for c in chunks if c.source_type != "student_personal"]
+
+
 async def retrieve_chunks(
     query: str,
     course_id: str,
@@ -97,7 +110,7 @@ async def retrieve_chunks(
     query = (query or "").strip()
     if not query or use_full_corpus:
         sample_limit = max(top_k, corpus_size or top_k)
-        course_sample = await sample_course_chunks(course_id, source_type, sample_limit)
+        course_sample = _course_only(await sample_course_chunks(course_id, source_type, sample_limit))
         # Merge student-personal chunks when requested
         if uploaded_by:
             personal = await _student_personal_chunks(query, course_id, uploaded_by, top_k)
@@ -108,7 +121,7 @@ async def retrieve_chunks(
         query_embedding = generate_query_embedding(query)
     except Exception as exc:
         logger.error("Could not embed retrieval query: %s", exc)
-        return await sample_course_chunks(course_id, source_type, top_k)
+        return _course_only(await sample_course_chunks(course_id, source_type, top_k))
 
     # Hash embeddings are lexical-only; drop the similarity floor so keyword
     # overlap still surfaces the uploaded notes.
@@ -137,20 +150,20 @@ async def retrieve_chunks(
             f"Underlying error: {exc}"
         ) from exc
 
-    ranked = _to_source_chunks(result.data or [])
+    ranked = _course_only(_to_source_chunks(result.data or []))
     if not ranked and not degraded:
         logger.info(
             "No chunks above threshold %.2f for course %s; retrying unfiltered",
             threshold,
             course_id,
         )
-        ranked = await _retry_without_threshold(
+        ranked = _course_only(await _retry_without_threshold(
             query_embedding, query, course_id, source_type, topic_tag, top_k
-        )
+        ))
 
     # Always backfill with a corpus sample so generation never runs on an
     # empty / near-empty context when material exists.
-    sample = await sample_course_chunks(course_id, source_type, top_k)
+    sample = _course_only(await sample_course_chunks(course_id, source_type, top_k))
     groups = [ranked, sample]
 
     # Merge student-personal chunks when requested

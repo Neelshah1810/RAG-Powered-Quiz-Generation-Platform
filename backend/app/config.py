@@ -42,8 +42,23 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_VERIFY_MODEL: str = "openai/gpt-oss-20b"
     
-    GROQ_TIMEOUT_SECONDS: float = 120.0
-    GROQ_MAX_RETRIES: int = 2
+    GROQ_TIMEOUT_SECONDS: float = 90.0     # one HTTP call
+    GROQ_MAX_RETRIES: int = 2              # retries per model before falling back
+    # Comma-separated, quality-ordered fallbacks tried after GROQ_MODEL.
+    # Empty = built-in default (gpt-oss-120b, llama-3.3-70b, gpt-oss-20b, llama-3.1-8b).
+    GROQ_FALLBACK_MODELS: str = ""
+    # gpt-oss reasoning depth: low | medium | high. Medium balances quality and latency.
+    GROQ_REASONING_EFFORT: str = "medium"
+    # Hard ceiling for one logical LLM call including every retry and fallback.
+    LLM_TOTAL_TIMEOUT_SECONDS: float = 150.0
+    # Upper bound when a truncated reply is retried with a bigger budget.
+    LLM_MAX_OUTPUT_TOKENS: int = 32000
+    # Concurrent Groq calls per process. Groq limits tokens-per-minute per key,
+    # so bursts of parallel calls trip it; raise this on a paid tier.
+    LLM_MAX_CONCURRENCY: int = 2
+    # Characters of retrieved notes sent per generation call (~4 chars/token).
+    # Keeps prompts focused and inside free-tier token-per-minute limits.
+    LLM_CONTEXT_CHAR_BUDGET: int = 14000
 
     # ── Embeddings ──────────────────────────────────────────────────────────
     # "local" — sentence-transformers, runs offline, no API key. Needs the MSVC
@@ -97,6 +112,20 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 50
 
     # ── Application ─────────────────────────────────────────────────────────
+    # --- Email (Gmail SMTP) ---
+    # Sign-in codes, password resets, invitations and notice emails are sent
+    # FROM SMTP_USER. For Gmail: smtp.gmail.com, port 587, and a Google App
+    # Password (myaccount.google.com/apppasswords; needs 2-Step Verification).
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    EMAIL_FROM_NAME: str = "Academix AI"
+    # Must match Supabase Auth's "Email OTP expiration" (default 3600 s).
+    EMAIL_OTP_EXPIRY_MINUTES: int = 60
+    # "all": email every notice. "flagged": only notices posted with send_email.
+    EMAIL_NOTICES: str = "all"
+
     APP_NAME: str = "Academix AI"
     # Used to render event times in notices/emails (the API stores UTC).
     INSTITUTE_TIMEZONE: str = "Asia/Kolkata"

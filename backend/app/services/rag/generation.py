@@ -26,6 +26,23 @@ from app.config import get_settings
 from app.models.rag import GenerationRequest, SourceChunk
 from app.services.rag.llm import complete_json, unwrap_list
 
+# "(Source: f873ce80-8102-...)", "[source 3f2a...]", "Source ID: ..." — internal ids the
+# model sometimes copies into student-facing text.
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_SOURCE_REF = re.compile(
+    rf"\s*[\(\[]\s*(?:sources?|chunks?)(?:\s*ids?)?\s*[:#]?\s*{_UUID}(?:\s*[,;]\s*{_UUID})*\s*[\)\]]"
+    rf"|\s*(?:sources?|chunks?)(?:\s*ids?)?\s*[:#]\s*{_UUID}(?:\s*[,;]\s*{_UUID})*"
+    rf"|\s*{_UUID}",
+    re.IGNORECASE,
+)
+
+
+def strip_source_refs(text: str) -> str:
+    """Remove internal chunk/source ids from text a student will read."""
+    cleaned = _SOURCE_REF.sub("", text or "")
+    cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
 logger = logging.getLogger(__name__)
 
 BLOOM_LEVELS = ["remember", "understand", "apply", "analyze", "evaluate", "create"]
@@ -474,8 +491,8 @@ def normalise_questions(
             "question_text": text,
             "question_type": question_type,
             "options": question.get("options"),
-            "correct_answer": str(question.get("correct_answer") or "").strip(),
-            "explanation": (str(question.get("explanation")).strip() if question.get("explanation") else None),
+            "correct_answer": strip_source_refs(str(question.get("correct_answer") or "")),
+            "explanation": strip_source_refs(str(question.get("explanation") or "")) or None,
             "bloom_level": (str(question.get("bloom_level") or "").strip().lower() or None),
             "section": (str(question.get("section")).strip() if question.get("section") else None),
         }
@@ -761,3 +778,198 @@ def serialise_sources(question: dict, chunks: list[SourceChunk]) -> list[dict[st
 def dumps_compact(value: Any) -> str:
     """Stable JSON for logging generation configs."""
     return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Section generation (used by quiz_engine for normal quizzes and paper-style
+# quizzes alike). The caller decides the structure; the model only writes
+# questions that fit it.
+# ─────────────────────────────────────────────────────────────────────────────
+
+_TYPE_WORDS = {
+    "mcq": "multiple-choice questions (4 options, exactly one correct)",
+    "short_answer": "short-answer questions",
+    "long_answer": "long-answer / descriptive questions",
+    "true_false": "true/false statements",
+    "fill_blank": "fill-in-the-blank questions (one blank, written as ____)",
+}
+
+_SECTION_SYSTEM_QUIZ = (
+    "You are Academix AI's practice-question writer for a single college. You "
+    "write questions strictly from the SOURCE MATERIAL you are given — never "
+    "outside knowledge — and cite the source ids each question uses. You always "
+    "return exactly the number of questions requested, each testing a different "
+    "idea."
+    " Use a formal academic tone and never include emojis."
+)
+
+_SECTION_SYSTEM_EXAM = (
+    "You are Academix AI's exam-question writer for a single college. You write "
+    "questions for one section of the institute's own exam paper, strictly from "
+    "the SOURCE MATERIAL (never outside knowledge), matching the section's "
+    "question type, marks and cognitive level exactly as a university examiner "
+    "would. You never copy a past-paper question, you cite the source ids each "
+    "question uses, and you always return exactly the number requested."
+    " Use a formal academic tone and never include emojis."
+)
+
+
+def _marks_guidance(question_type: str, marks: int) -> str:
+    if question_type in ("mcq", "true_false", "fill_blank"):
+        return f"Each question is worth {marks} mark(s)."
+    points = max(1, marks)
+    length = "2-4 sentences" if marks <= 3 else ("a short paragraph or 4-6 points" if marks <= 6 else "a structured answer with 6+ points, diagrams/examples where relevant")
+    return (
+        f"Each question is worth {marks} marks: pitch its depth accordingly, and "
+        f"write the model answer as about {points} markable point(s) ({length})."
+    )
+
+
+def build_section_prompt(
+    *,
+    section: dict,
+    ask: int,
+    chunks: list[SourceChunk],
+    difficulty: str,
+    topics: list[str],
+    steer: Optional[str],
+    exam_type: Optional[str],
+    exemplars: list[dict],
+    avoid: list[str],
+) -> str:
+    types: list[str] = section["types"]
+    type_text = " or ".join(_TYPE_WORDS.get(t, t) for t in types)
+    marks = section.get("marks_each")
+    topic_line = ", ".join(t for t in [*topics, section.get("topic") or ""] if t) or "any topic covered in the sources"
+
+    lines: list[str] = []
+    if exam_type and section.get("label"):
+        lines.append(
+            f"You are writing {section['label']} of the {exam_type.upper()} examination paper for this course."
+        )
+        if section.get("attempt") and section["attempt"] < section.get("count", ask):
+            lines.append(
+                f"Students answer any {section['attempt']} of the {section['count']} questions in this section, "
+                "so every question must be of comparable difficulty and length."
+            )
+    lines.append(f"Write EXACTLY {ask} {type_text}.")
+    if marks:
+        lines.append(_marks_guidance(types[0], marks))
+    else:
+        lines.append("Marks: 1 for mcq/true_false/fill_blank, 2 for short answers, 5 for long answers.")
+    lines.append(f"TOPICS: {topic_line}")
+    lines.append(f"DIFFICULTY: {difficulty} — {DIFFICULTY_GUIDANCE.get(difficulty, '')}")
+    if section.get("bloom_level"):
+        lines.append(
+            f"COGNITIVE LEVEL: target Bloom's '{section['bloom_level']}' for most questions in this section."
+        )
+    if steer:
+        lines.append(f"STUDENT/TEACHER REQUEST: {steer.strip()[:500]}")
+
+    style = _format_exemplars(exemplars)
+    if style:
+        lines.append("")
+        lines.append(style)
+
+    if avoid:
+        lines.append("")
+        lines.append("ALREADY IN THIS PAPER — do not repeat or rephrase these:")
+        lines.extend(f"  - {text[:160]}" for text in avoid[:40])
+
+    lines.append("")
+    lines.append("SOURCE MATERIAL — your ONLY permitted factual source:")
+    lines.append(_format_context(chunks))
+    lines.append("")
+    lines.append(
+        "RULES\n"
+        "1. Every question must be fully answerable from the SOURCE blocks; list the exact source id(s) in `source_ids`.\n"
+        "2. For mcq: exactly four options prefixed \"A) \", \"B) \", \"C) \", \"D) \", one correct, plausible distractors "
+        "from the same material (no 'all/none of the above'); `correct_answer` is the letter only.\n"
+        "3. For true_false: `correct_answer` is 'True' or 'False'. For fill_blank: the question contains ____ and "
+        "`correct_answer` is the missing word/phrase.\n"
+        "4. For written answers: `correct_answer` is a complete model answer a teacher could mark against.\n"
+        "5. `explanation`: 1-3 sentences on why the answer is correct, in plain words. Never mention source ids, "
+        "chunk ids or \"the source\" in any student-facing text.\n"
+        "6. Each question tests a different idea; no near-duplicates.\n"
+        f"7. Return exactly {ask} questions in the `questions` array."
+    )
+    return "\n".join(lines)
+
+
+async def generate_section(
+    *,
+    section: dict,
+    ask: int,
+    chunks: list[SourceChunk],
+    difficulty: str,
+    topics: list[str],
+    steer: Optional[str],
+    exam_type: Optional[str],
+    exemplars: list[dict],
+    avoid: list[str],
+    course_id: str,
+) -> list[dict]:
+    """
+    Generate up to `ask` normalised questions for one section.
+
+    `section` = {"label", "types", "marks_each" (or None), "bloom_level",
+    "topic", "count", "attempt"}. Marks and section labels are applied by the
+    caller, never trusted from the model.
+    """
+    settings = get_settings()
+    if not chunks or ask <= 0:
+        return []
+
+    # Context budget: chunks arrive ranked, so keep the most relevant ones that
+    # fit. Smaller prompts stay focused, are cheaper, and stay inside the
+    # provider's tokens-per-minute limit.
+    budget = settings.LLM_CONTEXT_CHAR_BUDGET
+    kept_chunks: list[SourceChunk] = []
+    used = 0
+    for chunk in chunks:
+        size = len(chunk.text) + 120
+        if kept_chunks and used + size > budget:
+            break
+        kept_chunks.append(chunk)
+        used += size
+    chunks = kept_chunks
+
+    prompt = build_section_prompt(
+        section=section, ask=ask, chunks=chunks, difficulty=difficulty, topics=topics,
+        steer=steer, exam_type=exam_type, exemplars=exemplars, avoid=avoid,
+    )
+    # Sized to what a question really takes (incl. reasoning), not a worst case:
+    # Groq meters prompt + max_tokens against the per-minute budget, so an
+    # oversized cap makes the request wait for a fresh minute. Truncated replies
+    # are retried with more room by the LLM layer.
+    per_question = 600 if "long_answer" in section["types"] else 280
+    max_tokens = max(2000, min(ask * per_question + 1000, settings.LLM_MAX_OUTPUT_TOKENS))
+    exam = bool(exam_type)
+
+    def need_some(parsed: Any) -> None:
+        # An empty or wrongly-shaped reply is worth one corrective retry.
+        if not unwrap_list(parsed, "questions"):
+            raise ValueError("the `questions` array was empty — return the requested questions")
+
+    parsed = await complete_json(
+        system=_SECTION_SYSTEM_EXAM if exam else _SECTION_SYSTEM_QUIZ,
+        user=prompt,
+        model=settings.GROQ_MODEL,
+        temperature=0.4 if exam else 0.6,
+        max_tokens=max_tokens,
+        json_schema=build_question_schema(section["types"], require_sections=False),
+        schema_name="question_set",
+        validate=need_some,
+    )
+
+    request = GenerationRequest(
+        course_id=course_id,
+        mode="quiz_generation",
+        question_types=section["types"],
+        question_count=min(50, ask),
+        difficulty=difficulty if difficulty in DIFFICULTY_GUIDANCE else "medium",
+    )
+    valid_ids = {chunk.id for chunk in chunks}
+    questions = normalise_questions(unwrap_list(parsed, "questions"), request, valid_ids)
+    # normalise_questions tolerates off-spec types; a section must not.
+    return [q for q in questions if q["question_type"] in section["types"]]

@@ -48,13 +48,73 @@ from app.models.rag import (
     ManualQuestionInput,
 )
 from app.services import authz, notice_service
-from app.services.rag import export, generation, retrieval, style_profile, verification
-from app.services.rag.embeddings import provider_description
+from app.services.rag import blueprint, export, generation, quiz_engine, retrieval, style_profile, verification
 from app.services.rag.llm import LLMError
 
 logger = logging.getLogger(__name__)
 # Handlers run in the thread pool so blocking DB calls never stall the event loop.
 router = APIRouter(route_class=ThreadedRoute)
+
+_FOLLOW_UP = re.compile(
+    r"\b(it|its|this|that|these|those|they|them|their|above|previous|earlier|same|"
+    r"more|again|another|elaborate|further|instead|what about|how about|and the|which one)\b",
+    re.IGNORECASE,
+)
+
+
+_GREETING = re.compile(
+    r"^(hi+|hii+|hey+|hello+|helo|hiya|yo|namaste|good\s+(morning|afternoon|evening|night)|"
+    r"gm|howdy|sup|what'?s\s+up)\b[\s!.,?]*(there|tutor|academix|ai|bot|sir|ma'?am)?[\s!.,?]*$",
+    re.IGNORECASE,
+)
+_THANKS = re.compile(
+    r"^(thanks?|thank\s*(you|u)|thx|ty|ok(ay)?|cool|great|nice|got\s*it|awesome|perfect|understood)"
+    r"(\s+(so\s+much|a\s+lot|very\s+much|bro|sir|ma'?am|buddy|man))?[\s!.,]*$",
+    re.IGNORECASE,
+)
+_BYE = re.compile(r"^(bye+|goodbye|see\s+you|cya|good\s*night)\b[\s!.,]*$", re.IGNORECASE)
+_WHO = re.compile(r"^(who\s+are\s+you|what\s+(can|do)\s+you\s+do|what\s+are\s+you|help|how\s+does\s+this\s+work)\??[\s!.]*$", re.IGNORECASE)
+
+
+def _small_talk_reply(message: str, course_name: Optional[str]) -> Optional[str]:
+    """
+    Greetings and chit-chat are not course questions: searching the notes for
+    "hi" returns random passages and a "not in the material" refusal.
+    """
+    text = message.strip()
+    subject = f"**{course_name}**" if course_name else "your course"
+    if _GREETING.match(text):
+        return (
+            f"Hi! I'm your Academix AI tutor for {subject}. I can:\n\n"
+            "- **Explain** any topic from your notes — e.g. *\"explain Hadoop architecture\"*\n"
+            "- **Solve step by step** — e.g. *\"step by step: how MapReduce works\"*\n"
+            "- **Quiz you** — e.g. *\"quiz me on the 5 Vs\"* or *\"prepare me for internal exam\"*\n"
+            "- **Plan revision** — e.g. *\"what should I revise first?\"*\n\n"
+            "What would you like to start with?"
+        )
+    if _WHO.match(text):
+        return (
+            f"I'm Academix AI, a tutor that answers from the {subject} material your teacher uploaded. "
+            "Ask me to explain a topic, solve something step by step, quiz you, or plan your revision."
+        )
+    if _THANKS.match(text):
+        return "You're welcome! Ask me anything else about the course, or say *\"quiz me\"* to test yourself."
+    if _BYE.match(text):
+        return "Good luck with your studies! Your chat is saved — come back any time to continue."
+    return None
+
+
+def _previous_question(history) -> Optional[str]:
+    """The student's last message before this one, if any."""
+    for item in reversed(history or []):
+        if getattr(item, "role", None) == "user" and (getattr(item, "content", "") or "").strip():
+            return item.content.strip()
+    return None
+
+
+def _looks_like_follow_up(message: str) -> bool:
+    """Short or referential messages lean on the previous turn for meaning."""
+    return len(message.split()) <= 6 or bool(_FOLLOW_UP.search(message))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -171,7 +231,24 @@ async def chat_with_materials(
     authz.assert_course_member(data.course_id, current_user)
 
     message = data.message.strip()
-    routed = await route_query(message)
+
+    course_row = (
+        get_supabase_admin().table("courses").select("name").eq("id", data.course_id).limit(1).execute().data or [{}]
+    )[0]
+    small_talk = _small_talk_reply(message, course_row.get("name"))
+    if small_talk:
+        return ChatResponse(
+            reply=small_talk, sources=[], intent="general_chat", course_ready=True,
+            message=None, exam_type=None, topic_hints=[], wants_quiz=False, router_confidence=1.0,
+        )
+
+    previous = _previous_question(data.history)
+    follow_up = previous is not None and _looks_like_follow_up(message)
+    routed = await route_query(message, use_llm_fallback=not follow_up)
+    if follow_up and not routed.wants_quiz and routed.confidence < 0.75:
+        # "Which of those…", "what about velocity?" — a question about the last
+        # answer. The classifier can't see the chat, so don't let it guess.
+        routed.intent = "concept_explain"
 
     chunks_probe = await retrieval.sample_course_chunks(data.course_id, limit=1)
     ready = bool(chunks_probe)
@@ -236,7 +313,9 @@ async def chat_with_materials(
 
     try:
         chunks = await retrieval.retrieve_chunks(
-            query=message,
+            # A follow-up alone ("which of those is about quality?") retrieves
+            # nothing useful; search with the question it follows on from.
+            query=f"{previous[:300]}\n{message}" if follow_up else message,
             course_id=data.course_id,
             source_type=None,  # notes+textbook preferred via merge; don't hard-filter
             top_k=10 if routed.intent == "step_by_step" else 8,
@@ -493,6 +572,10 @@ async def reindex_document(
 
     document = rows[0]
     authz.assert_course_staff(document["course_id"], current_user)
+    if document.get("source_type") == "student_personal":
+        # A student's private upload is not course material; staff must not
+        # re-index it (and re-indexing without its owner made it course-wide).
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
 
     # Flip to processing immediately so the Classwork badge updates before
     # the background task has even started.
@@ -534,6 +617,9 @@ async def reindex_all_course_documents(
         supabase.table("content_documents")
         .select("id, file_url, file_name, source_type, exam_type, year")
         .eq("course_id", course_id)
+        # Students' private uploads are theirs, not course material — and
+        # re-indexing them here dropped their owner, exposing them course-wide.
+        .neq("source_type", "student_personal")
         .execute()
         .data or []
     )
@@ -545,7 +631,7 @@ async def reindex_all_course_documents(
 
     supabase.table("content_documents").update(
         {"status": "processing", "error_message": None}
-    ).eq("course_id", course_id).execute()
+    ).in_("id", [d["id"] for d in docs]).execute()
 
     for doc in docs:
         background_tasks.add_task(
@@ -578,186 +664,25 @@ async def generate(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """
-    Run the full RAG pipeline (PRD §8.2 Stages 3-5).
+    Full generation API (teacher Paper Style drafts and exam-style practice).
 
-    Retrieve → (Paper Style) load style profile + exemplars → generate →
-    verify → persist. Verification-rejected questions are dropped, and the
-    reason is reported on the set rather than the count silently shrinking.
+    Paper Style and style-aware quizzes follow the course's Internal/External
+    paper blueprint; see services/rag/quiz_engine.py for the pipeline.
     """
-    settings = get_settings()
-    supabase = get_supabase_admin()
-
-    authz.assert_can_use_mode(data.mode, data.course_id, current_user)
-
-    if data.question_count > settings.MAX_QUESTIONS_PER_SET:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Ask for at most {settings.MAX_QUESTIONS_PER_SET} questions at a time.",
-        )
-
-    # 1. Retrieve grounding content (prefer notes/textbook for factual grounding).
-    try:
-        chunks = await retrieval.retrieve_chunks(
-            query=data.retrieval_query(),
-            course_id=data.course_id,
-            top_k=max(settings.RETRIEVAL_TOP_K, data.question_count + 6),
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-
-    if not chunks:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "This course has no indexed material to generate from. A teacher "
-            "needs to upload notes or slides in Classwork first.",
-        )
-
-    # Keep PYQ chunks out of the *factual* context for students; style comes
-    # from exemplars separately. Teachers in Paper Style still get notes only
-    # as facts — PYQs are pattern reference via exemplars.
-    content_chunks = [c for c in chunks if c.source_type != "pyq"] or chunks
-
-    # 2. Style Profile + PYQ exemplars for Paper Style OR student exam-prep.
-    profile = None
-    exemplars: list[dict] = []
-    if data.exam_type and (data.mode == "paper_style" or data.style_aware):
-        profile = await style_profile.get_style_profile(data.course_id, data.exam_type)
-        exemplars = await retrieval.retrieve_pyq_exemplars(
-            data.course_id, data.exam_type
-        )
-
-    # 3. Record the run so a failure is visible instead of vanishing.
-    created = (
-        supabase.table("generated_sets")
-        .insert(
-            {
-                "requested_by": current_user.id,
-                "course_id": data.course_id,
-                "mode": data.mode,
-                "exam_type": data.exam_type,
-                "topic_tags": data.topic_tags,
-                "difficulty": data.difficulty,
-                "status": "generating",
-                "generation_config": {
-                    "question_types": data.question_types,
-                    "requested_count": data.question_count,
-                    "prompt": data.prompt,
-                    "style_aware": data.style_aware,
-                    "model": settings.GROQ_MODEL,
-                    "embedding_provider": provider_description(),
-                    "retrieved_chunks": len(content_chunks),
-                    "style_profile_confidence": (profile or {}).get("confidence_score"),
-                    "pyq_exemplars": len(exemplars),
-                },
-            }
-        )
-        .execute()
+    kind = data.exam_type if (data.mode == "paper_style" or data.style_aware) and data.exam_type else "normal"
+    outcome = await quiz_engine.generate_set(
+        user=current_user,
+        course_id=data.course_id,
+        kind=kind,
+        mode=data.mode,
+        prompt=data.prompt,
+        topic_tags=data.topic_tags,
+        question_types=list(data.question_types),
+        question_count=data.question_count,
+        difficulty=data.difficulty,
     )
-    set_id = (created.data or [{}])[0].get("id")
-    if not set_id:
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not start the generation run"
-        )
-
-    try:
-        # 4. Generate (PRD §8.2 Stage 4).
-        questions = await generation.generate_questions(
-            data, content_chunks, profile, exemplars
-        )
-        if not questions:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "No questions could be grounded in this course's material for "
-                "those topics. Try broader topics, or upload more material.",
-            )
-
-        # 5. Verify (PRD §8.2 Stage 5).
-        kept, rejected = await verification.verify_question_set(questions, content_chunks)
-        if not kept:
-            reasons = "; ".join(
-                str(q.get("rejection_reason", ""))[:120] for q in rejected[:3]
-            )
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Every generated question failed grounding verification and was "
-                f"discarded rather than shown to you. Reasons: {reasons}",
-            )
-
-        # 6. Persist.
-        records = []
-        total_marks = 0
-        for index, question in enumerate(kept, start=1):
-            total_marks += int(question.get("marks") or 1)
-            records.append(
-                {
-                    "set_id": set_id,
-                    "question_text": question["question_text"],
-                    "question_type": question["question_type"],
-                    "options": question.get("options"),
-                    "correct_answer": question["correct_answer"],
-                    "explanation": question.get("explanation"),
-                    "marks": question.get("marks") or 1,
-                    "bloom_level": question.get("bloom_level"),
-                    "section": question.get("section"),
-                    "source_chunk_ids": question.get("source_ids") or [],
-                    "source_texts": generation.serialise_sources(question, chunks),
-                    "faithfulness_score": question.get("faithfulness_score"),
-                    "verification_note": question.get("verification_note"),
-                    "question_order": index,
-                }
-            )
-        supabase.table("generated_questions").insert(records).execute()
-
-        # 7. Format validation (PRD §8.2 Stage 5, third bullet).
-        warnings: list[str] = []
-        if data.mode == "paper_style":
-            warnings = generation.validate_paper_format(kept, profile)
-        if rejected:
-            warnings.insert(
-                0,
-                f"{len(rejected)} generated question(s) were discarded for failing "
-                f"grounding verification, so this set has {len(kept)} of the "
-                f"{data.question_count} requested.",
-            )
-        summary = verification.summarise_verification(kept)
-        if summary:
-            warnings.append(summary)
-
-        supabase.table("generated_sets").update(
-            {
-                # Both modes land as 'draft'; only Paper Style has an approve
-                # step, but a quiz is equally not "approved" by anyone.
-                "status": "draft",
-                "total_questions": len(kept),
-                "total_marks": total_marks,
-                "error_message": None,
-            }
-        ).eq("id", set_id).execute()
-
-    except HTTPException:
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0}
-        ).eq("id", set_id).execute()
-        raise
-    except LLMError as exc:
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0, "error_message": str(exc)[:500]}
-        ).eq("id", set_id).execute()
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            f"The language model was unreachable, so nothing was generated. {exc}",
-        ) from exc
-    except Exception as exc:
-        logger.exception("Generation failed for set %s", set_id)
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0, "error_message": str(exc)[:500]}
-        ).eq("id", set_id).execute()
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, f"Generation failed: {exc}"
-        ) from exc
-
-    result = await _load_set(set_id)
-    result["warnings"] = warnings
+    result = await _load_set(outcome["set_id"])
+    result["warnings"] = outcome["warnings"]
     return result
 
 
@@ -767,173 +692,46 @@ async def generate_student_quiz(
     current_user: CurrentUser = Depends(require_role("student", "admin", "teacher")),
 ):
     """
-    Simplified quiz generation for students (PRD §8.2).
+    Student quiz: Normal, Internal or External.
 
-    Accepts a slimmed-down payload (course, topics, count, difficulty) and runs
-    the full RAG pipeline with ``mode='quiz_generation'`` and ``style_aware=False``
-    so no PYQ content is ever exposed.  The response is identical to /generate so
-    the existing quiz-attempt and review UI works without changes.
+    Internal/External follow the paper style the teacher saved for this course
+    (or one learned from past papers); with none saved, a normal quiz is made
+    and the response says so. Words in the request ("only MCQs", "10 short
+    questions", "hard") narrow the types, count and difficulty.
     """
-    settings = get_settings()
-    supabase = get_supabase_admin()
-
-    # Convert simplified request → full GenerationRequest with safe defaults.
-    req = data.to_generation_request()
-    authz.assert_can_use_mode(req.mode, req.course_id, current_user)
-
-    if req.question_count > settings.MAX_QUESTIONS_PER_SET:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Ask for at most {settings.MAX_QUESTIONS_PER_SET} questions at a time.",
-        )
-
-    # 1. Retrieve grounding chunks.
-    try:
-        chunks = await retrieval.retrieve_chunks(
-            query=req.retrieval_query(),
-            course_id=req.course_id,
-            top_k=max(settings.RETRIEVAL_TOP_K, req.question_count + 6),
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-
-    if not chunks:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "This course has no indexed material to generate from. Ask a teacher "
-            "to upload notes or slides in Classwork first.",
-        )
-
-    # Students never see PYQ content (PRD §14).
-    content_chunks = [c for c in chunks if c.source_type != "pyq"] or chunks
-
-    # 2. Record the run.
-    created = (
-        supabase.table("generated_sets")
-        .insert(
-            {
-                "requested_by": current_user.id,
-                "course_id": req.course_id,
-                "mode": req.mode,
-                "exam_type": req.exam_type,
-                "topic_tags": req.topic_tags,
-                "difficulty": req.difficulty,
-                "status": "generating",
-                "generation_config": {
-                    "question_types": req.question_types,
-                    "requested_count": req.question_count,
-                    "prompt": req.prompt,
-                    "style_aware": False,
-                    "origin": "student_quiz",
-                    "model": settings.GROQ_MODEL,
-                    "embedding_provider": provider_description(),
-                    "retrieved_chunks": len(content_chunks),
-                    "pyq_exemplars": 0,
-                },
-            }
-        )
-        .execute()
+    outcome = await quiz_engine.generate_set(
+        user=current_user,
+        course_id=data.course_id,
+        kind=data.quiz_kind,
+        mode="quiz_generation",
+        prompt=data.prompt,
+        topic_tags=data.topic_tags,
+        question_types=list(data.question_types),
+        question_count=data.question_count,
+        difficulty=data.difficulty,
     )
-    set_id = (created.data or [{}])[0].get("id")
-    if not set_id:
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not start the generation run"
-        )
-
-    try:
-        # 3. Generate.
-        questions = await generation.generate_questions(req, content_chunks, None, [])
-        if not questions:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "No questions could be grounded in this course's material for "
-                "those topics. Try broader topics, or upload more material.",
-            )
-
-        # 4. Verify.
-        kept, rejected = await verification.verify_question_set(questions, content_chunks)
-        if not kept:
-            reasons = "; ".join(
-                str(q.get("rejection_reason", ""))[:120] for q in rejected[:3]
-            )
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Every generated question failed grounding verification and was "
-                f"discarded. Reasons: {reasons}",
-            )
-
-        # 5. Persist questions.
-        records = []
-        total_marks = 0
-        for index, question in enumerate(kept, start=1):
-            total_marks += int(question.get("marks") or 1)
-            records.append(
-                {
-                    "set_id": set_id,
-                    "question_text": question["question_text"],
-                    "question_type": question["question_type"],
-                    "options": question.get("options"),
-                    "correct_answer": question["correct_answer"],
-                    "explanation": question.get("explanation"),
-                    "marks": question.get("marks") or 1,
-                    "bloom_level": question.get("bloom_level"),
-                    "section": question.get("section"),
-                    "source_chunk_ids": question.get("source_ids") or [],
-                    "source_texts": generation.serialise_sources(question, chunks),
-                    "faithfulness_score": question.get("faithfulness_score"),
-                    "verification_note": question.get("verification_note"),
-                    "question_order": index,
-                }
-            )
-        supabase.table("generated_questions").insert(records).execute()
-
-        # 6. Build warnings.
-        warnings: list[str] = []
-        if rejected:
-            warnings.insert(
-                0,
-                f"{len(rejected)} question(s) were discarded for failing grounding "
-                f"verification, so this set has {len(kept)} of the "
-                f"{req.question_count} requested.",
-            )
-        summary = verification.summarise_verification(kept)
-        if summary:
-            warnings.append(summary)
-
-        supabase.table("generated_sets").update(
-            {
-                "status": "draft",
-                "total_questions": len(kept),
-                "total_marks": total_marks,
-                "error_message": None,
-            }
-        ).eq("id", set_id).execute()
-
-    except HTTPException:
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0}
-        ).eq("id", set_id).execute()
-        raise
-    except LLMError as exc:
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0, "error_message": str(exc)[:500]}
-        ).eq("id", set_id).execute()
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            f"The language model was unreachable. {exc}",
-        ) from exc
-    except Exception as exc:
-        logger.exception("Student quiz generation failed for set %s", set_id)
-        supabase.table("generated_sets").update(
-            {"status": "failed", "total_questions": 0, "error_message": str(exc)[:500]}
-        ).eq("id", set_id).execute()
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, f"Generation failed: {exc}"
-        ) from exc
-
-    result = await _load_set(set_id)
-    result["warnings"] = warnings
+    result = await _load_set(outcome["set_id"])
+    result["warnings"] = outcome["warnings"]
     return result
+
+
+@router.get("/blueprint/{course_id}/{exam_type}")
+async def get_blueprint(
+    course_id: str,
+    exam_type: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    The paper pattern an Internal/External quiz will follow for this course
+    (sections, types, counts, marks) — structure only, never questions.
+    """
+    if exam_type not in ("internal", "external"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "exam_type must be internal or external")
+    authz.assert_course_member(course_id, current_user)
+    found = blueprint.resolve_blueprint(course_id, exam_type)
+    if not found:
+        return {"exists": False, "blueprint": None, "summary": None}
+    return {"exists": True, "blueprint": found, "summary": blueprint.describe(found)}
 
 
 @router.get("/sets", response_model=list[GeneratedSetResponse])
@@ -1502,6 +1300,86 @@ async def list_quiz_attempts(
     return attempts
 
 
+@router.get("/quiz-history")
+async def quiz_history(
+    course_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: CurrentUser = Depends(require_role("student")),
+):
+    """
+    The student's saved quizzes, newest first, each with every submitted
+    attempt (date/time and score) so a quiz can be retaken and progress
+    compared. Two queries regardless of how many quizzes/attempts there are.
+    """
+    supabase = get_supabase_admin()
+    query = (
+        supabase.table("generated_sets")
+        .select("id, course_id, exam_type, topic_tags, difficulty, status, total_questions, total_marks, "
+                "generation_config, created_at, courses(name, code)")
+        .eq("requested_by", current_user.id)
+        .eq("mode", "quiz_generation")
+        .eq("status", "draft")  # finished sets only (not generating/failed)
+        .order("created_at", desc=True)
+        .limit(limit)
+    )
+    if course_id:
+        query = query.eq("course_id", course_id)
+    sets = query.execute().data or []
+    if not sets:
+        return []
+
+    attempts = (
+        supabase.table("student_quiz_attempts")
+        .select("id, set_id, score, total_marks, auto_graded_marks, started_at, submitted_at, status, time_spent_seconds")
+        .eq("student_id", current_user.id)
+        .in_("set_id", [row["id"] for row in sets])
+        .eq("status", "submitted")
+        .order("submitted_at", desc=True)
+        .execute()
+        .data
+        or []
+    )
+    by_set: dict[str, list[dict]] = {}
+    for attempt in attempts:
+        by_set.setdefault(attempt["set_id"], []).append(attempt)
+
+    history = []
+    for row in sets:
+        config = row.get("generation_config") or {}
+        course = row.pop("courses", None) or {}
+        tries = by_set.get(row["id"], [])
+        scored = [a for a in tries if a.get("auto_graded_marks")]
+        best = max(scored, key=lambda a: (a.get("score") or 0) / max(a["auto_graded_marks"], 1), default=None)
+        history.append({
+            "id": row["id"],
+            "course_id": row["course_id"],
+            "course_name": course.get("name"),
+            "course_code": course.get("code"),
+            "quiz_kind": config.get("quiz_kind") or ("internal" if row.get("exam_type") == "internal"
+                                                      else "external" if row.get("exam_type") == "external" else "normal"),
+            "follows_paper_style": bool(config.get("follows_paper_style")),
+            "topic_tags": row.get("topic_tags") or [],
+            "prompt": config.get("prompt"),
+            "difficulty": row.get("difficulty"),
+            "total_questions": row.get("total_questions") or 0,
+            "total_marks": row.get("total_marks"),
+            "created_at": row.get("created_at"),
+            "attempt_count": len(tries),
+            "best_attempt_id": best["id"] if best else None,
+            "attempts": [{
+                "id": a["id"],
+                "submitted_at": a.get("submitted_at"),
+                "started_at": a.get("started_at"),
+                "score": a.get("score"),
+                # score is out of the auto-marked questions; written answers are self-checked
+                "auto_graded_marks": a.get("auto_graded_marks"),
+                "total_marks": a.get("total_marks"),
+                "time_spent_seconds": a.get("time_spent_seconds"),
+            } for a in tries],
+        })
+    return history
+
+
 @router.get("/attempts/{attempt_id}", response_model=QuizAttemptResponse)
 async def get_quiz_attempt(
     attempt_id: str,
@@ -1600,41 +1478,33 @@ async def recompute_style_profile(
     return profile
 
 
-@router.post("/style-profile/manual", response_model=StyleProfileResponse)
+@router.post("/style-profile/manual")
 async def save_manual_style_profile(
     data: ManualStyleProfileRequest,
     current_user: CurrentUser = Depends(require_role("admin", "teacher")),
 ):
-    """Save or update manual paper style structure (e.g. Internal 30 marks or External 70 marks)."""
+    """
+    Save the teacher's paper pattern (Internal or External) for a course.
+
+    Stored as the course's blueprint (services/rag/blueprint.py): student
+    Internal/External quizzes follow it exactly. It is kept separate from the
+    profile learned from past papers, which is neither wiped nor allowed to
+    overwrite it.
+    """
     authz.assert_course_staff(data.course_id, current_user)
-    supabase = get_supabase_admin()
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-    profile_data = {
-        "course_id": data.course_id,
-        "exam_type": data.exam_type,
-        "total_marks": data.total_marks,
-        "duration_minutes": data.duration_minutes,
-        "section_structure": data.section_structure,
-        "bloom_distribution": data.bloom_distribution or {},
-        "common_patterns": {
-            "instructions": data.instructions,
-            "passing_marks": data.passing_marks,
-            "is_manual": True,
-        },
-        "confidence_score": 1.0,
-        "last_computed_at": now_iso,
-    }
-
-    res = (
-        supabase.table("style_profiles")
-        .upsert(profile_data, on_conflict="course_id,exam_type")
-        .execute()
-    )
-    if res.data and len(res.data) > 0:
-        return res.data[0]
-    profile_data["id"] = f"{data.course_id}-{data.exam_type}"
-    return profile_data
+    try:
+        saved = blueprint.save_teacher_blueprint(
+            data.course_id,
+            data.exam_type,
+            sections=data.section_structure,
+            total_marks=data.total_marks,
+            duration_minutes=data.duration_minutes,
+            instructions=data.instructions,
+            passing_marks=data.passing_marks,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return {"exists": True, "blueprint": saved, "summary": blueprint.describe(saved)}
 
 
 @router.post("/sets/manual", response_model=GeneratedSetResponse)
@@ -1648,8 +1518,10 @@ async def create_manual_paper_set(
     authz.assert_course_staff(data.course_id, current_user)
     supabase = get_supabase_admin()
 
-    total_q = len(data.questions)
-    calc_total_marks = sum(q.marks for q in data.questions) if data.questions else data.total_marks
+    # Skip blank rows rather than saving placeholder text.
+    questions = [q for q in data.questions if (q.question_text or "").strip()]
+    total_q = len(questions)
+    calc_total_marks = data.total_marks
 
     # Insert generated set
     set_row = (
@@ -1678,44 +1550,26 @@ async def create_manual_paper_set(
     if not set_id:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not create manual set")
 
-    # Insert questions
-    inserted_questions = []
-    for idx, q in enumerate(data.questions):
-        q_row = (
-            supabase.table("generated_questions")
-            .insert({
-                "set_id": set_id,
-                "question_text": q.question_text,
-                "question_type": q.question_type,
-                "marks": q.marks,
-                "section": q.section or "Section A",
-                "options": q.options,
-                "correct_answer": q.correct_answer or "",
-                "bloom_level": q.bloom_level or "understand",
-                "topic_tag": q.topic_tag,
-                "position": idx + 1,
-                "teacher_edited": True,
-            })
-            .execute()
-        )
-        if q_row.data:
-            inserted_questions.append(q_row.data[0])
-
-    # Also update style profile for the course
-    try:
-        supabase.table("style_profiles").upsert({
-            "course_id": data.course_id,
-            "exam_type": data.exam_type,
-            "total_marks": calc_total_marks,
-            "duration_minutes": data.duration_minutes,
-            "section_structure": data.section_structure,
-            "confidence_score": 1.0,
-            "question_count": total_q,
-            "pyq_count": 1,
-            "last_computed_at": datetime.now(timezone.utc).isoformat(),
-        }, on_conflict="course_id,exam_type").execute()
-    except Exception as exc:
-        logger.warning(f"Could not update style profile for manual set: {exc}")
+    # Insert questions in one batch, with the real column names
+    # (question_order; there is no topic_tag/position column).
+    records = [
+        {
+            "set_id": set_id,
+            "question_text": q.question_text.strip(),
+            "question_type": q.question_type,
+            "marks": q.marks,
+            "section": q.section or "Section A",
+            "options": q.options if q.question_type == "mcq" else None,
+            "correct_answer": q.correct_answer or "",
+            "bloom_level": q.bloom_level or "understand",
+            "question_order": index,
+            "teacher_edited": True,
+        }
+        for index, q in enumerate(questions, start=1)
+    ]
+    inserted_questions = (
+        supabase.table("generated_questions").insert(records).execute().data or []
+    ) if records else []
 
     full_set = (
         supabase.table("generated_sets")

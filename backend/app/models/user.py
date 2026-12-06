@@ -27,6 +27,8 @@ class SignUpRequest(UserCreate):
     """Alias kept because the frontend posts to /auth/signup."""
 
     role: Role = "student"
+    # Email the new user an invitation with a sign-in link.
+    send_invite: bool = True
 
 
 class UserUpdate(BaseModel):
