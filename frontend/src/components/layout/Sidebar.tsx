@@ -10,13 +10,16 @@ import BrandLogo from '@/components/common/BrandLogo'
 import UserAvatar from '@/components/common/UserAvatar'
 import {
   LayoutDashboard, Sparkles, BookOpen, Calendar,
-  Bell, Users, GraduationCap, MessagesSquare, User as UserIcon, Settings, LogOut
+  Bell, Users, GraduationCap, CalendarCheck, FileCheck2, MonitorPlay, MessagesSquare, User as UserIcon, Settings, LogOut
 } from 'lucide-react'
 
 const teacherNav = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/paper-style', label: 'Paper Style', icon: Sparkles },
   { to: '/classroom', label: 'Classroom', icon: BookOpen },
+  { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
+  { to: '/exams', label: 'Exams', icon: FileCheck2 },
+  { to: '/learning', label: 'Online Courses', icon: MonitorPlay },
   { to: '/chat', label: 'Chat', icon: MessagesSquare },
   { to: '/scheduler', label: 'Scheduler', icon: Calendar },
   { to: '/notices', label: 'Notice Board', icon: Bell },
@@ -26,6 +29,9 @@ const studentNav = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/quiz', label: 'Quiz Generation', icon: Sparkles },
   { to: '/classroom', label: 'Classroom', icon: BookOpen },
+  { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
+  { to: '/exams', label: 'Exams', icon: FileCheck2 },
+  { to: '/learning', label: 'Online Courses', icon: MonitorPlay },
   { to: '/chat', label: 'Chat', icon: MessagesSquare },
   { to: '/scheduler', label: 'Scheduler', icon: Calendar },
   { to: '/notices', label: 'Notice Board', icon: Bell },
@@ -35,6 +41,9 @@ const adminNav = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/paper-style', label: 'Paper Style', icon: Sparkles },
   { to: '/classroom', label: 'Classroom', icon: BookOpen },
+  { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
+  { to: '/exams', label: 'Exams', icon: FileCheck2 },
+  { to: '/learning', label: 'Online Courses', icon: MonitorPlay },
   { to: '/chat', label: 'Chat', icon: MessagesSquare },
   { to: '/admin/users', label: 'Manage Users', icon: Users },
   { to: '/admin/courses', label: 'Manage Courses', icon: GraduationCap },
