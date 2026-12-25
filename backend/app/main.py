@@ -15,7 +15,7 @@ import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 from app.config import get_settings
-from app.routers import auth, users, courses, classroom, scheduler, notices, rag, chat, tutor_chats
+from app.routers import auth, users, courses, classroom, scheduler, notices, rag, chat, tutor_chats, attendance, exams, learning
 
 
 @asynccontextmanager
@@ -86,6 +86,9 @@ def create_app() -> FastAPI:
     app.include_router(tutor_chats.router, prefix="/api/rag/conversations", tags=["Tutor Chats"])
     app.include_router(rag.router, prefix="/api/rag", tags=["RAG Engine"])
     app.include_router(chat.router, prefix="/api/chat", tags=["Chat"])
+    app.include_router(attendance.router, prefix="/api/attendance", tags=["Attendance"])
+    app.include_router(exams.router, prefix="/api/exams", tags=["Exams"])
+    app.include_router(learning.router, prefix="/api/learning", tags=["Online Courses"])
 
     # --- Health Check ---
     @app.get("/api/health", tags=["System"])

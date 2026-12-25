@@ -1,6 +1,7 @@
 // ============================================================
 // Academix AI — App Router
 // ============================================================
+import { Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from '@/contexts/AuthContext'
@@ -17,6 +18,7 @@ import { pages } from '@/lib/routes'
 const {
   DashboardPage, ClassroomPage, CoursePage, AssignmentPage, QuizGenerationPage, QuizHistoryPage,
   PaperStylePage, SchedulerPage, NoticeBoardPage, ChatPage, ProfilePage,
+  AttendancePage, ExamsPage, ExamManagePage, ExamRoom, LearningPage, LearningCoursePage,
   SettingsPage, ManageUsersPage, ManageCoursesPage,
 } = pages
 
@@ -29,6 +31,9 @@ export default function App() {
           <Routes>
             {/* Public */}
             <Route path="/login" element={<LoginPage />} />
+
+            {/* A running exam has the whole screen; it checks the sign-in itself. */}
+            <Route path="/exam/:examId" element={<Suspense fallback={null}><ExamRoom /></Suspense>} />
 
             {/* Authenticated (App Shell) */}
             <Route element={<AppShell />}>
@@ -48,6 +53,13 @@ export default function App() {
               <Route path="/paper-style" element={
                 <RoleRoute roles={['teacher', 'admin']}><PaperStylePage /></RoleRoute>
               } />
+              <Route path="/attendance" element={<AttendancePage />} />
+              <Route path="/exams" element={<ExamsPage />} />
+              <Route path="/exams/:examId" element={
+                <RoleRoute roles={['teacher', 'admin']}><ExamManagePage /></RoleRoute>
+              } />
+              <Route path="/learning" element={<LearningPage />} />
+              <Route path="/learning/:id" element={<LearningCoursePage />} />
               <Route path="/scheduler" element={<SchedulerPage />} />
               <Route path="/notices" element={<NoticeBoardPage />} />
               <Route path="/chat" element={<ChatPage />} />
