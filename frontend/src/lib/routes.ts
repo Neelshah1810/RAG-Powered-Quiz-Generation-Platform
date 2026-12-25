@@ -21,6 +21,12 @@ const loaders = {
   ChatPage: () => import('@/pages/chat/ChatPage'),
   ProfilePage: () => import('@/pages/account/ProfilePage'),
   SettingsPage: () => import('@/pages/account/SettingsPage'),
+  AttendancePage: () => import('@/pages/attendance/AttendancePage'),
+  ExamsPage: () => import('@/pages/exams/ExamsPage'),
+  ExamManagePage: () => import('@/pages/exams/ExamManagePage'),
+  ExamRoom: () => import('@/pages/exams/ExamRoom'),
+  LearningPage: () => import('@/pages/learning/LearningPage'),
+  LearningCoursePage: () => import('@/pages/learning/LearningCoursePage'),
   ManageUsersPage: () => import('@/pages/admin/ManageUsersPage'),
   ManageCoursesPage: () => import('@/pages/admin/ManageCoursesPage'),
 } satisfies Record<string, Loader>
@@ -54,9 +60,9 @@ export const pages = Object.fromEntries(
 
 /** Warm the chunks a user is likely to open next, when the browser is idle. */
 export function prefetchPages(role?: string) {
-  const common: PageName[] = ['DashboardPage', 'ClassroomPage', 'CoursePage', 'ChatPage', 'SchedulerPage', 'NoticeBoardPage']
+  const common: PageName[] = ['DashboardPage', 'ClassroomPage', 'CoursePage', 'ChatPage', 'SchedulerPage', 'NoticeBoardPage', 'AttendancePage', 'ExamsPage', 'LearningPage']
   const byRole: Record<string, PageName[]> = {
-    student: ['QuizGenerationPage', 'QuizHistoryPage', 'AssignmentPage'],
+    student: ['ExamRoom', 'QuizGenerationPage', 'QuizHistoryPage', 'AssignmentPage'],
     teacher: ['PaperStylePage', 'AssignmentPage'],
     admin: ['ManageUsersPage', 'ManageCoursesPage'],
   }

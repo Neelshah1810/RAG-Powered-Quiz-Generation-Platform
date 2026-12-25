@@ -10,6 +10,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  worker: { format: 'es' },
   build: {
     target: 'es2020',
     cssCodeSplit: true,
@@ -22,6 +23,10 @@ export default defineConfig({
           if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler)\//.test(id)) return 'react'
           if (id.includes('@supabase')) return 'supabase'
           if (id.includes('lucide-react')) return 'icons'
+          // Large and only needed for face checks / exams: own lazy chunks.
+          if (id.includes('@vladmandic/face-api')) return 'face-api'
+          if (id.includes('@vladmandic/human')) return 'human'
+          if (id.includes('/qrcode/') || id.includes('/dijkstrajs/')) return 'qrcode'
           return 'vendor'
         },
       },
